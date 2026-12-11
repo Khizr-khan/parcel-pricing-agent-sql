@@ -181,12 +181,8 @@ def chat_panel(where):
 st.sidebar.title("Pricing Agent · SQL")
 acc = accounts()
 labels = {a["account_id"]: f"{a['account_id']} · {a['name']}" for a in acc}
-options = ["— none —"] + list(labels)
-choice = st.sidebar.selectbox("Account (or ask the agent to load one)", options, index=options.index(S.account) if S.account in options else 0,
-                              format_func=lambda k: labels.get(k, k), key=f"acct_{S.ver}")
-if choice != "— none —" and choice != S.account:
-    open_account(choice)
-    st.rerun()
+st.sidebar.markdown(f"**Account:** {labels[S.account]}" if S.account in labels
+                    else "**Account:** none · ask the agent to load one")
 
 PAGES = ["Shipments", "Discounts", "Surcharges", "P&L"]
 if "page" not in S:                                      # first load: take the page from the URL (so refresh keeps it)
@@ -253,7 +249,7 @@ with main:
     if not loaded:
         st.header(page)
         st.info("No account loaded. Ask the agent on the right, e.g. **“Pull the data for Acme Home Goods”**, "
-                "or pick one in the side panel.")
+                "or **“Which accounts do we have?”**")
         st.dataframe(pd.DataFrame(acc)[["account_id", "name", "segment", "packages", "version"]]
                      .rename(columns={"version": "current version"}), hide_index=True, width="stretch")
         st.stop()

@@ -530,7 +530,7 @@ def section_i():
         at.session_state["current"]["min_charge"][FHD] = 11.11; at.run(); click("Save edits", True)
         run("I12", "editing Current and Save edits stores a new current version", lambda: (E.load_contract("ZTEST")[0]["min_charge"][FHD] == 11.11, ""))
         at2 = AppTest.from_file(os.path.join(HERE, "app.py"), default_timeout=180).run()
-        at2.sidebar.selectbox[0].set_value("ZTEST").run()
+        at2.text_area[0].set_value("Pull the data for Z Test Account"); [b for b in at2.button if b.label == "Send"][0].click().run()
         run("I13", "a new session loads the latest saved version", lambda: (at2.session_state["current"]["min_charge"][FHD] == 11.11, f"v{at2.session_state['meta']['version']}"))
     finally:
         H.Brain = real_brain
