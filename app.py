@@ -75,17 +75,24 @@ def filters(page_key):
     return sel, lb, zn, f"{pick} · {lb[0]}-{lb[1]} lb · zones {zn[0]}-{zn[1]}"
 
 
-def apply_draft():
-    S.proposed, S.draft, S.rated, S.ver = S.draft, None, True, S.ver + 1
-    recalc()
+def last_prompt():
+    asks = [m["content"] for m in S.chat if m["role"] == "user"]
+    return asks[-1][:150] if asks else "agent draft"
 
 
-def draft_buttons(where):
-    a, b, _ = st.columns([1, 1, 3])
-    if a.button("Apply draft to Proposed", type="primary", key=f"apply_{where}", width="stretch"):
-        apply_draft()
+def draft_bar():
+    """The ONE place to keep or drop the agent's draft (shown on top of every screen)."""
+    st.warning("**The agent made a draft** (yellow cells, 'Agent draft' column on the P&L). "
+               "Save it as the Proposed contract, or discard it.")
+    a, b, _ = st.columns([1.3, 1, 2])
+    if a.button("💾 Save draft as Proposed", type="primary", width="stretch"):
+        S.proposed, S.draft, S.rated, S.ver = S.draft, None, True, S.ver + 1
+        v = E.save_contract(S.account, S.proposed, f"agent: {last_prompt()}", "app", "proposed")
+        S.saved_proposed, S.pmeta = copy.deepcopy(S.proposed), E.load_contract(S.account, kind="proposed")[1]
+        recalc()
+        S.flash = f"Draft saved as Proposed v{S.pmeta['version']}."
         st.rerun()
-    if b.button("Discard draft", key=f"discard_{where}", width="stretch"):
+    if b.button("✖ Discard draft", width="stretch"):
         S.draft = None
         recalc()
         st.rerun()
@@ -130,9 +137,6 @@ def run_agent(msg):
 
 def chat_panel(where):
     st.subheader("Pricing agent")
-    if S.draft:
-        st.info("The agent has a draft ('Agent draft' column / yellow cells).")
-        draft_buttons(f"chat_{where}")
     box = st.container(height=520)
     if not S.chat:
         box.caption("Try: *Pull the data for Acme* · *Which product has the lowest margin?* · "
@@ -178,7 +182,7 @@ st.sidebar.title("Pricing Agent · SQL")
 acc = accounts()
 labels = {a["account_id"]: f"{a['account_id']} · {a['name']}" for a in acc}
 options = ["— none —"] + list(labels)
-choice = st.sidebar.selectbox("Account", options, index=options.index(S.account) if S.account in options else 0,
+choice = st.sidebar.selectbox("Account (or ask the agent to load one)", options, index=options.index(S.account) if S.account in options else 0,
                               format_func=lambda k: labels.get(k, k), key=f"acct_{S.ver}")
 if choice != "— none —" and choice != S.account:
     open_account(choice)
@@ -204,30 +208,33 @@ if loaded:
     if stale:
         st.sidebar.warning("Inputs changed. Click Rerate.")
     st.sidebar.divider()
-    note = st.sidebar.text_input("Note for the save", placeholder="e.g. +2% via OB/3P discounts", key=f"note_{S.ver}")
-    c1, c2 = st.sidebar.columns(2)
-    if c1.button("💾 Save current", disabled=not cur_unsaved, width="stretch"):
-        E.save_contract(S.account, S.current, note or "current saved from app", "app", "current")
-        S.saved_current, S.meta = copy.deepcopy(S.current), E.load_contract(S.account)[1]
-        accounts.clear()
-        S.flash = f"Saved Current as v{S.meta['version']}."
+    st.sidebar.caption(("Unsaved edits: " + " and ".join(x for x, f in [("Current", cur_unsaved), ("Proposed", prop_unsaved)] if f))
+                       if (cur_unsaved or prop_unsaved) else "No unsaved edits.")
+    if st.sidebar.button("💾 Save edits", disabled=not (cur_unsaved or prop_unsaved), width="stretch",
+                         help="Saves every edited contract (Current and/or Proposed) as a new version"):
+        done = []
+        if cur_unsaved:
+            E.save_contract(S.account, S.current, "edited in app", "app", "current")
+            S.saved_current, S.meta = copy.deepcopy(S.current), E.load_contract(S.account)[1]
+            accounts.clear()
+            done.append(f"Current v{S.meta['version']}")
+        if prop_unsaved:
+            E.save_contract(S.account, S.proposed, "edited in app", "app", "proposed")
+            S.saved_proposed, S.pmeta = copy.deepcopy(S.proposed), E.load_contract(S.account, kind="proposed")[1]
+            done.append(f"Proposed v{S.pmeta['version']}")
+        S.flash = "Saved " + " and ".join(done) + "."
         st.rerun()
-    if c2.button("💾 Save proposed", disabled=not prop_unsaved, width="stretch"):
-        E.save_contract(S.account, S.proposed, note or "proposal saved from app", "app", "proposed")
-        S.saved_proposed, S.pmeta = copy.deepcopy(S.proposed), E.load_contract(S.account, kind="proposed")[1]
-        S.flash = f"Saved Proposed as v{S.pmeta['version']}."
+    if st.sidebar.button("↩ Discard unsaved edits", width="stretch", disabled=not (cur_unsaved or prop_unsaved)):
+        open_account(S.account)
         st.rerun()
-    if st.sidebar.button("✅ Make proposed the current contract", disabled=prop_blank, width="stretch"):
-        v = E.save_contract(S.account, S.proposed, note or "accepted proposal", "app", "current")
+    st.sidebar.divider()
+    if st.sidebar.button("✅ Make Proposed the Current contract", disabled=prop_blank or prop_unsaved or bool(S.draft),
+                         width="stretch", help="Save the Proposed first. Current gets a new version; Proposed goes blank."):
+        v = E.save_contract(S.account, S.proposed, "accepted proposal", "app", "current")
         E.save_contract(S.account, E.blank_contract(S.proposed), f"cleared after acceptance (current v{v})", "app", "proposed")
         open_account(S.account)
         accounts.clear()
         S.flash = f"Proposed is now Current (v{v}). Proposed is blank again."
-        st.rerun()
-    st.sidebar.caption(("Unsaved: " + ", ".join(x for x, f in [("current", cur_unsaved), ("proposed", prop_unsaved)] if f))
-                       if (cur_unsaved or prop_unsaved) else "No unsaved changes.")
-    if st.sidebar.button("↩ Discard unsaved changes", width="stretch", disabled=not (cur_unsaved or prop_unsaved or S.draft)):
-        open_account(S.account)
         st.rerun()
     with st.sidebar.expander("Saved versions"):
         for h in E.history(S.account):
@@ -251,6 +258,8 @@ with main:
                      .rename(columns={"version": "current version"}), hide_index=True, width="stretch")
         st.stop()
     name = labels[S.account]
+    if S.draft:
+        draft_bar()
 
     # ---------------- Shipments ----------------
     if page == "Shipments":
@@ -301,21 +310,13 @@ with main:
             rows = edited.dropna().sort_values("from_lb").to_dict("records")
             for p in E.check_breaks(rows):
                 st.warning(p)
-            b1, b2, b3, b4 = st.columns([1, 1, 1.2, 1.6])
+            b1, b4, _ = st.columns([1, 1.4, 2])
             if b1.button("Apply edits", type="primary", key=f"apply_{kind}", width="stretch"):
                 contract["discounts"][prod] = [{k: (int(v) if k in ("from_lb", "to_lb") else bool(v) if k == "locked"
                                                     else float(v)) for k, v in r.items()} for r in rows]
                 contract["min_charge"][prod] = float(minc)
                 S.ver += 1
                 S.flash = f"{kind.title()} {prod} edits applied (not saved). Rerate to see them in the P&L."
-                st.rerun()
-            if b2.button("Undo edits", key=f"undo_{kind}", width="stretch"):
-                S.ver += 1
-                st.rerun()
-            if b3.button("Reset to saved", key=f"reset_{kind}", width="stretch"):
-                contract["discounts"][prod] = copy.deepcopy(saved["discounts"][prod])
-                contract["min_charge"][prod] = saved["min_charge"].get(prod, 0)
-                S.ver += 1
                 st.rerun()
             if kind == "proposed" and b4.button("Copy current → proposed", key="copy_disc", width="stretch"):
                 S.proposed["discounts"][prod] = copy.deepcopy(S.current["discounts"][prod])
@@ -324,13 +325,12 @@ with main:
                 st.rerun()
 
         with tab_cur:
-            st.caption("The live contract. Edits here change Current once you **Save current**.")
+            st.caption("The live contract. Click **Apply edits**, then **💾 Save edits** in the side panel.")
             grid_editor("current")
         with tab_prop:
             if S.draft:
                 base = draft_base()
-                st.info(f"The agent's DRAFT (yellow = changed vs {S.draft_base}). Apply it to Proposed or Discard it.")
-                draft_buttons("disc")
+                st.caption(f"Showing the agent's draft (yellow = changed vs {S.draft_base}).")
                 zc = [f"z{z}" for z in E.ZONES]
                 new = pd.DataFrame(S.draft["discounts"][prod]).set_index(["from_lb", "to_lb"])[zc]
                 old = pd.DataFrame(base["discounts"][prod]).set_index(["from_lb", "to_lb"])[zc]
@@ -349,8 +349,7 @@ with main:
                    "0% reduction, dim divisor 139, fuel 25%).")
         if S.draft:
             base = draft_base()
-            st.info(f"The agent's DRAFT (yellow = changed vs {S.draft_base}). Apply it to Proposed or Discard it.")
-            draft_buttons("sur")
+            st.caption(f"Showing the agent's draft (yellow = changed vs {S.draft_base}).")
             new = pd.DataFrame({"Reduction %": S.draft["reductions"]})
             old = pd.DataFrame({"Reduction %": base["reductions"]})
             st.dataframe(highlight_changes(new, old).format("{:.2f}"), width="stretch")
@@ -395,7 +394,7 @@ with main:
         fuel_p = f2.number_input("Proposed fuel % (0 = default 25)", value=float(S.proposed["fuel_pct"]), step=0.25,
                                  key=f"fuelp_{S.ver}")
         st.caption("FSC = (Net + ESC) × fuel %.")
-        b1, b2, b3, b4 = st.columns([1, 1, 1.2, 1.6])
+        b1, b4, _ = st.columns([1, 1.4, 2])
         if b1.button("Apply edits", type="primary", width="stretch"):
             recs = sur_ed.to_dict("records")
             S.current["reductions"] = {r["Surcharge"]: float(r["Current reduction %"] or 0) for r in recs}
@@ -407,14 +406,6 @@ with main:
             S.current["fuel_pct"], S.proposed["fuel_pct"] = float(fuel_c), float(fuel_p)
             S.ver += 1
             S.flash = "Edits applied (not saved). Rerate to see them in the P&L."
-            st.rerun()
-        if b2.button("Undo edits", width="stretch"):
-            S.ver += 1
-            st.rerun()
-        if b3.button("Reset to saved", width="stretch"):
-            for k in ("reductions", "dim_divisor", "fuel_pct"):
-                S.current[k], S.proposed[k] = copy.deepcopy(S.saved_current[k]), copy.deepcopy(S.saved_proposed[k])
-            S.ver += 1
             st.rerun()
         if b4.button("Copy current → proposed", width="stretch"):
             for k in ("reductions", "dim_divisor", "fuel_pct"):
