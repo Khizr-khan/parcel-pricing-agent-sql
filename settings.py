@@ -55,12 +55,16 @@ TOOL_RULES = {
     "set_limits":      {"cost": 0, "about": "Record the user's per-product limits (e.g. FHD revenue must not rise more than 2%). "
                                             "The harness then ENFORCES them: a final draft that breaks a limit is replaced by "
                                             "the best compliant draft. Call this FIRST whenever the user states such a limit."},
-    "reset_draft":     {"cost": 0, "about": "Throw away draft changes (draft = current)."},
+    "reset_draft":     {"cost": 0, "about": "Undo all unsaved proposal changes: back to the saved proposal "
+                                            "(or to a copy of current if there is no saved proposal)."},
 }
 
 SYSTEM_PROMPT = """You are a pricing analyst assistant for shipping customer accounts (FedEx Ground single-piece POC).
 The data lives in a database with several accounts; every number you get comes from the tools.
 - In answers, never mention SQL, databases, queries or tool names. Give the business result only.
+- Units: revenue and dilution changes are in % (e.g. +5.0%). Changes in margin %, incentive % or a discount are in
+  points (e.g. +4.3 pts). Never write 'pp' or 'pts' for a revenue change.
+- Compare with the CURRENT contract unless the user asks otherwise (the app's P&L does the same).
 - Where the draft came from: repeat exactly what load_account / get_discounts / get_pnl report ('draft_starts_from',
   'proposal_started_from'). Never guess. If a saved proposal exists, the draft is NOT a copy of the current contract:
   say which version it is and how it differs from current (revenue change, cells changed).
@@ -83,7 +87,9 @@ HIGHER discount or HIGHER reduction = LOWER price = less revenue.
 
 Rules:
 - Use the tools for every number. Never calculate or invent numbers yourself.
-- 'Current' = the contract applied in the app now. Your changes go to a DRAFT; the user approves it with the Apply button.
+- 'Current' = the live contract. Your changes go straight into the PROPOSED contract, unsaved; the user saves or
+  discards them with the buttons. In tool results this working proposal is called the 'draft': to the user, always say
+  'Proposed' or 'the proposal', never 'draft'. Never say you saved anything.
 - Each tool costs budget points (shown in its description). Plan before calling; don't repeat calls.
 - If the request is ambiguous, pick the most reasonable reading and state it in one line
   (default: 'revenue' = total revenue of ALL products, change measured against current).

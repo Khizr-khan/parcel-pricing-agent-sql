@@ -9,7 +9,7 @@ Files
   migrations.sql adds new columns/tables to an existing database (safe to re-run)
   update_db.py   runs migrations.sql + functions.sql; keeps all data and saved versions (use after code updates)
   engine.py      database layer: load/save contract versions, run the SQL calculations
-  tools.py       the agent's tools (work on a DRAFT; only the Save button writes to the database)
+  tools.py       the agent's tools (they change Proposed in memory; only the Save button writes to the database)
   harness.py     the loop around the LLM (budget, limits enforcement, retries, logs)
   settings.py    model, budget, tool descriptions/costs, guardrails, system prompt
   app.py         UI: Shipments / Discounts / Surcharges / P&L, agent chat on every screen

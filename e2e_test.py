@@ -511,20 +511,33 @@ def section_i():
         run("I6", "Discounts screen has Current and Proposed tabs", lambda: ([t.label for t in at.tabs] == ["Current", "Proposed"], ""))
         click("Copy current → proposed")
         run("I7", "Copy current → proposed copies the product's discounts", lambda: (at.session_state["proposed"]["discounts"][OB] == at.session_state["current"]["discounts"][OB], ""))
+        before = E.revenue("ZTEST", copy.deepcopy(at.session_state["proposed"]))
         send("increase total revenue by 1% using OB/3P discounts")
-        run("I8", "the agent's change appears as a draft (not applied, not saved)", lambda: (at.session_state["draft"] is not None and at.session_state["pmeta"] is None, ""))
-        run("I8b", "the draft bar shows on the P&L screen too", lambda: (at.sidebar.radio[0].set_value("P&L").run() is not None
-                                                                         and any("Save draft as Proposed" in x.label for x in at.button), ""))
-        click("Save draft as Proposed")
-        run("I9", "Save draft moves the draft into Proposed", lambda: (at.session_state["draft"] is None and at.session_state["rated"], ""))
-        run("I10", "...and stores it in the database in the same click", lambda: (E.load_contract("ZTEST", kind="proposed")[0] == at.session_state["proposed"], f"proposed v{at.session_state['pmeta']['version']}"))
+        run("I8", "the agent's change goes straight into Proposed: unsaved, P&L recalculated",
+            lambda: (at.session_state["proposed"] != at.session_state["saved_proposed"] and at.session_state["pmeta"] is None
+                     and at.session_state["rated"] and "draft" not in at.session_state, ""))
+        row = pnl_row()
+        cols = list(at.dataframe[0].value.columns)
+        run("I8b", "P&L shows Current | Proposed | Δ only, with the Save button on top",
+            lambda: (cols == ["Line", "Current", "Proposed", "Δ proposed vs current"] and any(x.label == "💾 Save" for x in at.button), str(cols)))
+        money = lambda t: float(t.strip("$").replace(",", ""))
+        run("I8c", "the P&L Proposed column includes the agent's change (+1% of Current revenue, added to the proposal)",
+            lambda: (abs(money(row["Proposed"]) - before - 0.01 * money(row["Current"])) < 0.02,
+                     f"proposal {before:,.2f} + 1% of {row['Current']} = {row['Proposed']}"))
+        click("💾 Save")
+        run("I9", "Save stores Proposed as a new version", lambda: (E.load_contract("ZTEST", kind="proposed")[0] == at.session_state["proposed"]
+                                                                   and at.session_state["pmeta"]["version"] == 1, "proposed v1"))
+        run("I10", "...with the agent's request as the note", lambda: (E.history("ZTEST")[0]["note"].startswith("agent: increase total revenue"),
+                                                                      E.history("ZTEST")[0]["note"]))
+        at.session_state["proposed"]["min_charge"][FHD] = 99.0; at.run(); click("Discard changes")
+        run("I10b", "Discard changes goes back to the last saved Proposed", lambda: (at.session_state["proposed"] == E.load_contract("ZTEST", kind="proposed")[0], ""))
         prop = copy.deepcopy(at.session_state["proposed"])
         click("Make Proposed the Current", True)
         cur, m = E.load_contract("ZTEST")
         run("I11", "Make proposed the current contract: new current version = the proposal; proposal blank again",
             lambda: (cur == prop and E.is_blank(E.load_contract("ZTEST", kind="proposed")[0]), f"current v{m['version']}"))
-        at.session_state["current"]["min_charge"][FHD] = 11.11; at.run(); click("Save edits", True)
-        run("I12", "editing Current and Save edits stores a new current version", lambda: (E.load_contract("ZTEST")[0]["min_charge"][FHD] == 11.11, ""))
+        at.session_state["current"]["min_charge"][FHD] = 11.11; at.run(); click("💾 Save")
+        run("I12", "editing Current and Save stores a new current version", lambda: (E.load_contract("ZTEST")[0]["min_charge"][FHD] == 11.11, ""))
         at2 = AppTest.from_file(os.path.join(HERE, "app.py"), default_timeout=180).run()
         at2.text_area[0].set_value("Pull the data for Z Test Account"); [b for b in at2.button if b.label == "Send"][0].click().run()
         run("I13", "a new session loads the latest saved version", lambda: (at2.session_state["current"]["min_charge"][FHD] == 11.11, f"v{at2.session_state['meta']['version']}"))

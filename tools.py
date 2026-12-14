@@ -171,17 +171,20 @@ class Tools:
         self.account, self.current, self.meta, self.proposed = a["account_id"], contract, meta, proposed
         self.seeded = E.is_blank(proposed)
         self.draft, self.limits = copy.deepcopy(contract if self.seeded else proposed), None
-        self.loaded, self.pmeta = a["account_id"], pmeta
+        self.loaded, self.pmeta, self.unsaved_base = a["account_id"], pmeta, False
         p = E.pnl(self.account, contract)
         if self.seeded:
             proposal = {"status": "blank (no saved proposal)", "draft_starts_from": "a copy of the current contract"}
         else:
             diff = self._diff_cells(contract, proposed)
-            rev_p = E.revenue(self.account, proposed)
+            pp = E.pnl(self.account, proposed)
+            rev_p = pp["Total revenue (total $)"]
             proposal = {"status": f"saved proposal v{pmeta['version']}", "saved": f"{pmeta['saved_at']:%Y-%m-%d %H:%M}",
                         "saved_by": pmeta["saved_by"], "note": pmeta["note"],
                         "draft_starts_from": f"saved proposal v{pmeta['version']} (NOT the current contract)",
+                        "proposal_total_revenue": round(rev_p, 2),
                         "proposal_revenue_change_vs_current_pct": round(100 * (rev_p / p["Total revenue (total $)"] - 1), 2),
+                        "proposal_operating_margin_pct": round(pp["Operating margin %"], 2),
                         "discount_cells_different_from_current": len(diff), "examples": diff[:8]}
         return {"done": f"loaded {a['account_id']} ({a['name']}), contract version {meta['version']} "
                         f"saved {meta['saved_at']:%Y-%m-%d %H:%M} by {meta['saved_by']}",
@@ -194,7 +197,8 @@ class Tools:
     def _draft_source(self):
         if self.seeded:
             return "a copy of the current contract (the proposal was blank)"
-        return f"saved proposal v{self.pmeta['version']}" if getattr(self, "pmeta", None) else "the proposal"
+        src = f"saved proposal v{self.pmeta['version']}" if getattr(self, "pmeta", None) else "the proposal"
+        return src + (" plus earlier unsaved changes" if getattr(self, "unsaved_base", False) else "")
 
     @staticmethod
     def _diff_cells(a, b, product=None):
@@ -573,8 +577,9 @@ class Tools:
 
     def reset_draft(self):
         self._need()
-        self.draft = copy.deepcopy(self.current)
-        return {"done": "draft reset"}
+        saved = getattr(self, "proposed", None)
+        self.draft = copy.deepcopy(self.current if self.seeded or saved is None or E.is_blank(saved) else saved)
+        return {"done": f"proposal reset to {self._draft_source()}"}
 
     def call(self, name, args):
         if name not in S.TOOL_RULES:
