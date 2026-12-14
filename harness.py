@@ -1,16 +1,31 @@
-"""The harness: wraps the LLM and decides what it sees, what it may call, and when it must stop.
-This file holds the shared helpers and the ORIGINAL hand-written loop (engine "sdk").
-The default engine is LangGraph (harness_lg.py); the switch is settings.ENGINE (see the bottom of this file).
-  build_menu()  -> tool list the LLM sees (only TOOL_RULES tools, with cost in the description)
-  Brain         -> Groq client with fallback model
-  run_turn()    -> the loop: LLM -> tool -> result -> LLM ... -> final answer
+"""The harness, written with LangGraph. It wraps the LLM and decides what it sees, what it may call, and when it stops.
+
+One chat message = one run of this graph:
+
+    START -> llm --(tool asked)-------> tools -> back to llm      (the loop)
+              |---(text answer)-------> check_answer -> END
+              |                              '--(breaks user limits, 1st time)-> back to llm
+              '---(budget / call limit)-> final_answer -> END
+
+  llm           one LLM call (ChatGroq). Skipped when a limit says "stop": then we go to final_answer.
+  tools         runs the tools the LLM asked for: budget, duplicate-call block, stuck-solver stop.
+  check_answer  checks the text answer: user limits respected? empty answer?
+  final_answer  forced answer in a clean conversation with no tools (never crashes).
+
+Read it in this order: build_graph() (the map) -> the nodes -> run_turn() (how one message starts).
 """
 import copy, json, re, time
 from datetime import datetime
+from typing import Annotated, Optional, TypedDict
+
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langgraph.graph import END, START, StateGraph, add_messages
+
 import settings as S
 from tools import PARAMS
 
 
+# =============================== helpers ===============================
 class DailyLimit(Exception):
     """Groq's per-day quota is used up."""
 
@@ -31,28 +46,33 @@ def build_menu():
         "parameters": nullable(PARAMS[name])}} for name, rule in S.TOOL_RULES.items()]
 
 
+# =============================== the LLM ===============================
 class Brain:
-    """The LLM. Only this class talks to Groq."""
+    """The LLM, via LangChain's ChatGroq. Only this class talks to Groq.
+    ask(messages, menu, force_answer) -> (AIMessage, tokens used). Our retry rules wrap the call."""
+
     def __init__(self, api_key):
-        from openai import OpenAI
-        self.client = OpenAI(api_key=api_key, base_url=S.GROQ_BASE_URL, max_retries=1)
-        self.model = S.MODEL
-        self.log = print
+        self.api_key, self.model, self.log = api_key, S.MODEL, print
+
+    def _chat(self):
+        from langchain_groq import ChatGroq
+        return ChatGroq(model=self.model, api_key=self.api_key, temperature=S.TEMPERATURE, max_retries=1)
 
     def ask(self, messages, menu, force_answer=False):
         retries_left, switched, waits_left = 2, False, 8
         while True:
             try:
-                extra = {"tools": menu, "tool_choice": "none" if force_answer else "auto"} if menu else {}
-                r = self.client.chat.completions.create(model=self.model, messages=messages,
-                                                        temperature=S.TEMPERATURE, **extra)
-                return r.choices[0].message, r.usage.total_tokens if r.usage else 0
+                llm = self._chat()
+                if menu:                                    # attach the tool menu ("none" = may not call tools)
+                    llm = llm.bind_tools(menu, tool_choice="none" if force_answer else "auto")
+                msg = llm.invoke(messages)
+                return msg, (msg.usage_metadata or {}).get("total_tokens", 0)
             except Exception as e:
                 text = str(e).lower()
-                if "per day" in text or "tpd" in text or "rpd" in text:             # DAILY limit: waiting won't help
+                if "per day" in text or "tpd" in text or "rpd" in text:         # DAILY limit: waiting won't help
                     raise DailyLimit("Groq daily token limit reached for this model. It resets gradually over 24 hours; "
                                      "try again later.") from None
-                if ("rate limit" in text or "429" in text) and waits_left > 0:      # free-tier limit: wait, same model
+                if ("rate limit" in text or "429" in text) and waits_left > 0:  # per-minute limit: wait, same model
                     waits_left -= 1
                     m = re.search(r"try again in ([\d.]+)(ms|s)", text)
                     wait = float(m.group(1)) / (1000 if m and m.group(2) == "ms" else 1) if m else 15
@@ -61,114 +81,31 @@ class Brain:
                     continue
                 if force_answer and "tool choice is none" in text and retries_left > 0:   # model ignored "no tools"
                     retries_left -= 1
-                    messages = messages + [{"role": "system", "content": "No more tools. Write your final answer now, "
-                                            "using only the tool results above."}]
-                    menu = None                                                    # send no tools at all
+                    messages = messages + [SystemMessage("No more tools. Write your final answer now, "
+                                                         "using only the tool results above.")]
+                    menu = None
                     continue
-                if "tool call validation failed" in text and retries_left > 0:   # model sent bad tool inputs: retry
+                if "tool call validation failed" in text and retries_left > 0:  # bad tool inputs: retry once
                     retries_left -= 1
-                    messages = messages + [{"role": "system", "content":
-                        "Your last tool call had invalid inputs. Leave out optional inputs you don't need; "
-                        f"don't send null. Error: {str(e)[:300]}"}]
+                    messages = messages + [SystemMessage("Your last tool call had invalid inputs. Leave out optional "
+                                                         f"inputs you don't need; don't send null. Error: {str(e)[:300]}")]
                     continue
-                if "rate limit" in text or "429" in text:                   # still limited after ~2 min: give up, don't downgrade
+                if "rate limit" in text or "429" in text:                       # still limited: give up, don't downgrade
                     raise
-                if not switched and self.model == S.MODEL:                  # one switch to the fallback model
+                if not switched and self.model == S.MODEL:                      # one switch to the fallback model
                     self.model, switched = S.FALLBACK_MODEL, True
                     continue
                 raise
 
 
-def run_turn(user_msg, history, tools, brain, log=print):
-    """One chat message. Returns (answer, steps). The agent's changes stay in tools.draft."""
-    menu, budget, steps, tokens = build_menu(), S.BUDGET, [], 0
-    msgs = [{"role": "system", "content": S.SYSTEM_PROMPT}] + history[-S.HISTORY_MESSAGES:] + \
-           [{"role": "user", "content": user_msg}]
-    log(f"[harness] new request: {user_msg!r} | budget {budget}, max {S.MAX_LLM_CALLS} LLM calls")
-    brain.log, force_next = log, False
-    turn_start = copy.deepcopy(tools.draft)
-    best_ok = None                                       # best draft that met the user's limits (if any are set)
-    fix_asked = False
-
-    for call_no in range(1, S.MAX_LLM_CALLS + 1):
-        force = call_no == S.MAX_LLM_CALLS or budget <= 0 or force_next
-        if force:
-            log("[harness] limit reached -> asking for the final answer, no more tools")
-        if force:
-            note = enforce_limits(tools, best_ok, turn_start, log)
-            answer, used = final_answer(brain, user_msg, steps, tools, log)
-            tokens += used
-            log(f"[brain] final answer ({brain.model}, {tokens} tokens, {len(steps)} tool calls)")
-            return (note + answer) if note else answer, steps
-        msg, used = brain.ask(msgs, menu)
-        tokens += used
-        if not msg.tool_calls:
-            if tools.limits and tools.violations() and not fix_asked:       # ONE chance for the agent to fix it
-                fix_asked = True
-                log(f"[harness] draft breaks user limits {tools.violations()} -> agent must fix it")
-                msgs.append({"role": "assistant", "content": msg.content or ""})
-                msgs.append({"role": "system", "content": f"Your draft breaks the user's limits: {tools.violations()}. "
-                             "Fix it with the tools (or reset_draft), then answer. Do not finish with a violating draft."})
-                force_next = budget <= 2
-                continue
-            note = enforce_limits(tools, best_ok, turn_start, log)
-            answer = (msg.content or "").strip()
-            if note:
-                answer = note + answer
-            if not answer:                                   # empty answer: ask once more, then write one ourselves
-                log("[harness] empty answer -> asking again")
-                msgs.append({"role": "system", "content": "Your answer was empty. Write the final answer now in text."})
-                msg, used = brain.ask(msgs, None, force_answer=True)
-                tokens += used
-                answer = (msg.content or "").strip() or fallback_answer(tools)
-            log(f"[brain] final answer ({brain.model}, {tokens} tokens, {len(steps)} tool calls)")
-            return answer, steps
-
-        msgs.append({"role": "assistant", "content": msg.content or "",
-                     "tool_calls": [tc.model_dump() for tc in msg.tool_calls]})
-        for tc in msg.tool_calls:
-            name = tc.function.name
-            try:
-                args = json.loads(tc.function.arguments or "{}")
-            except json.JSONDecodeError:
-                args = {}
-            args = {k: v for k, v in args.items() if k} if isinstance(args, dict) else {}   # drop junk like {'': {}}
-            same = [s for s in steps if s["tool"] == name and s["args"] == args and s.get("draft_before") == tools.draft]
-            if same and name.startswith(("solve", "set", "change", "optimize")):
-                result = {"error": "You already made this exact call on this same draft; the result would be identical: "
-                                   f"{short(same[-1]['result'])}. Try something different or answer."}
-                log(f"[brain] asks {name}({args})")
-                log(f"[harness] duplicate call blocked (no budget used)")
-                steps.append({"tool": name, "args": args, "result": result, "budget_left": budget})
-                msgs.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(result)})
-                continue
-            draft_before = copy.deepcopy(tools.draft)
-            cost = S.TOOL_RULES.get(name, {}).get("cost", 0)
-            if name in S.TOOL_RULES and cost > budget:
-                result = {"error": f"not enough budget ({budget} left, {name} costs {cost}). Answer with what you have."}
-            else:
-                budget -= cost
-                result = tools.call(name, args)              # unknown tools/bad args come back as {"error": ...}
-            log(f"[brain] asks {name}({args})")
-            log(f"[tool]  {short(result)} | budget left {budget}")
-            steps.append({"tool": name, "args": args, "result": result, "budget_left": budget, "draft_before": draft_before})
-            msgs.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(result)[:S.MAX_RESULT_CHARS]})
-        if getattr(tools, "loaded", None) and tools.loaded != getattr(tools, "_turn_account", None):
-            tools._turn_account = tools.loaded            # switched account mid-turn: limits/fallbacks refer to the new one
-            turn_start, best_ok = copy.deepcopy(tools.current), None
-        if tools.limits and not tools.violations():         # remember the compliant draft that moved revenue most
-            ch = abs(tools.get_pnl()["total_revenue_change_pct"])
-            if best_ok is None or ch > best_ok[0]:
-                best_ok = (ch, copy.deepcopy(tools.draft))
-        last3 = [s["tool"] for s in steps[-3:]]
-        if len(last3) == 3 and len(set(last3)) == 1 and last3[0].startswith(("solve", "optimize")):   # stuck repeating a solver
-            log(f"[harness] {last3[0]} called 3 times in a row -> stopping tools, asking for the answer")
-            msgs.append({"role": "system", "content": "You are repeating the same solver. Stop. Check total_revenue_change_pct "
-                         "in the last result and write the final answer now."})
-            force_next = True
-    return "Stopped: step limit reached.", steps
+def as_ai_message(msg):
+    """Tool calls whose inputs were broken JSON arrive as 'invalid_tool_calls'. Keep them (inputs = {}),
+    so the tool refuses them and the model sees why, instead of silently dropping them."""
+    bad = [{"name": c.get("name"), "args": {}, "id": c.get("id")} for c in (msg.invalid_tool_calls or [])]
+    return AIMessage(content=msg.content or "", tool_calls=list(msg.tool_calls or []) + bad) if bad else msg
 
 
+# =============================== helpers used by the nodes ===============================
 def enforce_limits(tools, best_ok, turn_start, log):
     """Last line of defence: never end a turn on a draft that breaks the user's limits."""
     if not tools.limits or not tools.violations():
@@ -181,24 +118,6 @@ def enforce_limits(tools, best_ok, turn_start, log):
            + f": total revenue {p['total_revenue_change_pct']:+.2f}%, by product {p['revenue_change_pct_by_product']}.\n\n")
     log("[harness] " + msg.strip())
     return msg
-
-
-def final_answer(brain, user_msg, steps, tools, log):
-    """Forced answer: a clean conversation with NO tools and NO tool history, so the model can only write text.
-    If that still fails, the harness writes the summary itself. Never crashes."""
-    facts = "\n".join(f"- {s['tool']}({s['args']}) -> {short(s['result'])}" for s in steps) or "- (no tool calls)"
-    p = tools.get_pnl()
-    msgs = [{"role": "system", "content": S.SYSTEM_PROMPT + "\n\nNo tools are available now. Answer from the facts given."},
-            {"role": "user", "content": f"Request: {user_msg}\n\nWhat was done:\n{facts}\n\n"
-                                        f"Current draft vs current contract: {json.dumps(p)}\n\nWrite the final answer."}]
-    try:
-        msg, used = brain.ask(msgs, None, force_answer=True)
-        text = (msg.content or "").strip()
-        if text:
-            return text, used
-    except Exception as e:
-        log(f"[harness] final answer failed ({str(e)[:80]}) -> harness writes the summary")
-    return fallback_answer(tools), 0
 
 
 def fallback_answer(tools):
@@ -227,13 +146,179 @@ def save_log(lines):
     return path
 
 
-# ---------------- engine switch: everyone imports Brain and run_turn from here ----------------
-SDKBrain, run_turn_sdk = Brain, run_turn
-if S.ENGINE == "langgraph":                                   # LangGraph + ChatGroq (harness_lg.py)
-    def Brain(api_key):                                      # noqa: F811
-        from harness_lg import GroqBrain
-        return GroqBrain(api_key)
+# =============================== the state ===============================
+class TurnState(TypedDict):
+    """Everything the graph remembers during ONE chat message."""
+    messages: Annotated[list, add_messages]   # the conversation sent to the LLM (add_messages = append)
+    budget: int                               # points left (each tool costs points, see settings.TOOL_RULES)
+    llm_calls: int                            # LLM calls so far (max settings.MAX_LLM_CALLS)
+    tokens: int                               # tokens used, for the log
+    steps: list                               # tool calls shown under "tool calls" in the app
+    force_next: bool                          # True = next stop is the forced final answer
+    forced: bool                              # set by the llm node when a limit says "stop"
+    fix_asked: bool                           # the agent already got its one chance to fix a limit break
+    turn_start: Optional[dict]                # the draft before this message (to restore if needed)
+    best_ok: Optional[tuple]                  # best draft that met the user's limits: (revenue change, draft)
+    answer: str                               # the final answer
+    next: str                                 # where check_answer wants to go
 
-    def run_turn(user_msg, history, tools, brain, log=print):    # noqa: F811
-        from harness_lg import run_turn as lg_run_turn
-        return lg_run_turn(user_msg, history, tools, brain, log)
+
+def ctx(config):
+    """The non-graph objects for this run: tools (with the draft), brain (LLM), log, the user's message."""
+    c = config["configurable"]
+    return c["tools"], c["brain"], c["log"], c["user_msg"]
+
+
+# =============================== the nodes ===============================
+def llm_node(state, config):
+    """One LLM call. If a limit is hit, don't call: mark 'forced' so the graph goes to final_answer."""
+    tools, brain, log, _ = ctx(config)
+    n = state["llm_calls"] + 1
+    if n == S.MAX_LLM_CALLS or state["budget"] <= 0 or state["force_next"]:
+        log("[harness] limit reached -> asking for the final answer, no more tools")
+        return {"forced": True, "llm_calls": n}
+    msg, used = brain.ask(state["messages"], build_menu())
+    return {"messages": [as_ai_message(msg)], "llm_calls": n, "tokens": state["tokens"] + used}
+
+
+def tools_node(state, config):
+    """Run every tool the LLM asked for, with the harness rules around each call."""
+    tools, brain, log, _ = ctx(config)
+    budget, steps, out = state["budget"], list(state["steps"]), []
+    turn_start, best_ok, force_next = state["turn_start"], state["best_ok"], state["force_next"]
+
+    for tc in state["messages"][-1].tool_calls:
+        name = tc["name"]
+        args = {k: v for k, v in (tc["args"] or {}).items() if k}          # drop junk like {'': {}}
+        log(f"[brain] asks {name}({args})")
+        # rule 1: the same change on the same draft again -> blocked, no budget used
+        same = [s for s in steps if s["tool"] == name and s["args"] == args and s.get("draft_before") == tools.draft]
+        if same and name.startswith(("solve", "set", "change", "optimize")):
+            result = {"error": "You already made this exact call on this same draft; the result would be identical: "
+                               f"{short(same[-1]['result'])}. Try something different or answer."}
+            log("[harness] duplicate call blocked (no budget used)")
+            steps.append({"tool": name, "args": args, "result": result, "budget_left": budget})
+            out.append(ToolMessage(json.dumps(result), tool_call_id=tc["id"]))
+            continue
+        # rule 2: each tool costs points; not enough points -> refused
+        draft_before = copy.deepcopy(tools.draft)
+        cost = S.TOOL_RULES.get(name, {}).get("cost", 0)
+        if name in S.TOOL_RULES and cost > budget:
+            result = {"error": f"not enough budget ({budget} left, {name} costs {cost}). Answer with what you have."}
+        else:
+            budget -= cost
+            result = tools.call(name, args)                     # unknown tools / bad inputs come back as {"error": ...}
+        log(f"[tool]  {short(result)} | budget left {budget}")
+        steps.append({"tool": name, "args": args, "result": result, "budget_left": budget, "draft_before": draft_before})
+        out.append(ToolMessage(json.dumps(result)[:S.MAX_RESULT_CHARS], tool_call_id=tc["id"]))
+
+    # rule 3: the agent switched account mid-message -> limits and fallbacks refer to the new account
+    if getattr(tools, "loaded", None) and tools.loaded != getattr(tools, "_turn_account", None):
+        tools._turn_account = tools.loaded
+        turn_start, best_ok = copy.deepcopy(tools.current), None
+    # rule 4: remember the compliant draft that moved revenue most (used if the agent ends on a bad one)
+    if tools.limits and not tools.violations():
+        ch = abs(tools.get_pnl()["total_revenue_change_pct"])
+        if best_ok is None or ch > best_ok[0]:
+            best_ok = (ch, copy.deepcopy(tools.draft))
+    # rule 5: the same solver 3 times in a row = stuck -> stop tools, force the answer
+    last3 = [s["tool"] for s in steps[-3:]]
+    if len(last3) == 3 and len(set(last3)) == 1 and last3[0].startswith(("solve", "optimize")):
+        log(f"[harness] {last3[0]} called 3 times in a row -> stopping tools, asking for the answer")
+        out.append(SystemMessage("You are repeating the same solver. Stop. Check total_revenue_change_pct "
+                                 "in the last result and write the final answer now."))
+        force_next = True
+    return {"messages": out, "budget": budget, "steps": steps, "turn_start": turn_start,
+            "best_ok": best_ok, "force_next": force_next}
+
+
+def check_answer_node(state, config):
+    """The LLM answered in text. Check it before it reaches the user."""
+    tools, brain, log, _ = ctx(config)
+    msg = state["messages"][-1]
+    # the draft breaks the user's limits -> ONE chance for the agent to fix it
+    if tools.limits and tools.violations() and not state["fix_asked"]:
+        log(f"[harness] draft breaks user limits {tools.violations()} -> agent must fix it")
+        return {"next": "llm", "fix_asked": True, "force_next": state["budget"] <= 2,
+                "messages": [SystemMessage(f"Your draft breaks the user's limits: {tools.violations()}. Fix it with "
+                                           "the tools (or reset_draft), then answer. Do not finish with a violating draft.")]}
+    note = enforce_limits(tools, state["best_ok"], state["turn_start"], log)
+    answer, tokens = (msg.content or "").strip(), state["tokens"]
+    if note:
+        answer = note + answer
+    if not answer:                                              # empty answer: ask once more, else write one ourselves
+        log("[harness] empty answer -> asking again")
+        retry, used = brain.ask(state["messages"] + [SystemMessage("Your answer was empty. Write the final answer now in text.")],
+                                None, force_answer=True)
+        tokens += used
+        answer = (as_ai_message(retry).content or "").strip() or fallback_answer(tools)
+    log(f"[brain] final answer ({brain.model}, {tokens} tokens, {len(state['steps'])} tool calls)")
+    return {"next": "end", "answer": answer, "tokens": tokens}
+
+
+def final_answer_node(state, config):
+    """Forced answer: a clean conversation with NO tools and NO tool history, so the model can only write text.
+    If that fails too, the harness writes the summary itself."""
+    tools, brain, log, user_msg = ctx(config)
+    note = enforce_limits(tools, state["best_ok"], state["turn_start"], log)
+    facts = "\n".join(f"- {s['tool']}({s['args']}) -> {short(s['result'])}" for s in state["steps"]) or "- (no tool calls)"
+    clean = [SystemMessage(S.SYSTEM_PROMPT + "\n\nNo tools are available now. Answer from the facts given."),
+             HumanMessage(f"Request: {user_msg}\n\nWhat was done:\n{facts}\n\n"
+                          f"Current draft vs current contract: {json.dumps(tools.get_pnl())}\n\nWrite the final answer.")]
+    tokens, text = state["tokens"], ""
+    try:
+        msg, used = brain.ask(clean, None, force_answer=True)
+        tokens += used
+        text = (as_ai_message(msg).content or "").strip()
+    except Exception as e:
+        log(f"[harness] final answer failed ({str(e)[:80]}) -> harness writes the summary")
+    answer = text or fallback_answer(tools)
+    log(f"[brain] final answer ({brain.model}, {tokens} tokens, {len(state['steps'])} tool calls)")
+    return {"answer": (note + answer) if note else answer, "tokens": tokens}
+
+
+# =============================== the routes (edges) ===============================
+def after_llm(state):
+    """Where to go after the llm node."""
+    if state["forced"]:
+        return "final_answer"
+    if state["messages"][-1].tool_calls:
+        return "tools"
+    return "check_answer"
+
+
+def after_check(state):
+    return "llm" if state["next"] == "llm" else END
+
+
+# =============================== the graph ===============================
+def build_graph():
+    g = StateGraph(TurnState)
+    g.add_node("llm", llm_node)
+    g.add_node("tools", tools_node)
+    g.add_node("check_answer", check_answer_node)
+    g.add_node("final_answer", final_answer_node)
+    g.add_edge(START, "llm")
+    g.add_conditional_edges("llm", after_llm, ["tools", "check_answer", "final_answer"])
+    g.add_edge("tools", "llm")                                  # the loop
+    g.add_conditional_edges("check_answer", after_check, ["llm", END])
+    g.add_edge("final_answer", END)
+    return g.compile()
+
+
+GRAPH = build_graph()
+
+
+def run_turn(user_msg, history, tools, brain, log=print):
+    """One chat message. Same inputs and outputs as the old harness: returns (answer, steps).
+    The agent's changes stay in tools.draft."""
+    log(f"[harness] new request: {user_msg!r} | budget {S.BUDGET}, max {S.MAX_LLM_CALLS} LLM calls (LangGraph)")
+    brain.log = log
+    past = [HumanMessage(m["content"]) if m["role"] == "user" else AIMessage(m["content"])
+            for m in history[-S.HISTORY_MESSAGES:]]
+    start = {"messages": [SystemMessage(S.SYSTEM_PROMPT)] + past + [HumanMessage(user_msg)],
+             "budget": S.BUDGET, "llm_calls": 0, "tokens": 0, "steps": [], "force_next": False, "forced": False,
+             "fix_asked": False, "turn_start": copy.deepcopy(tools.draft), "best_ok": None, "answer": "", "next": ""}
+    end = GRAPH.invoke(start, config={"configurable": {"tools": tools, "brain": brain, "log": log, "user_msg": user_msg},
+                                      "recursion_limit": 4 * S.MAX_LLM_CALLS + 10})
+    return end["answer"] or "Stopped: step limit reached.", end["steps"]

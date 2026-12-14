@@ -21,9 +21,8 @@ Files
 Each account has a CURRENT contract (live) and a PROPOSED contract (what-if; 0 = default: 0% discount, 0% reduction,
 no minimum, dim divisor 139, fuel 25%). Both are versioned: every save creates a new version.
 
-==================== THE AGENT ENGINE: LANGGRAPH ====================
-harness_lg.py runs the agent as a LangGraph graph (default; settings.ENGINE = "langgraph").
-The LLM is called with ChatGroq (langchain-groq). Tools, SQL, screens and rules are unchanged.
+==================== THE AGENT: LANGGRAPH ====================
+harness.py runs the agent as a LangGraph graph. The LLM is called with ChatGroq (langchain-groq).
 
     START -> llm --(tool asked)--------> tools -> back to llm      (the loop)
               |---(text answer)--------> check_answer -> END
@@ -34,6 +33,6 @@ The LLM is called with ChatGroq (langchain-groq). Tools, SQL, screens and rules 
   Nodes:  llm (one LLM call), tools (runs tools + budget/duplicate/stuck rules),
           check_answer (user limits, empty answer), final_answer (forced answer, never crashes).
   Edges:  after_llm() and after_check() decide where to go; tools -> llm is the loop.
+  Read it in this order: build_graph() -> the nodes -> run_turn().
 
-Backup engine: set ENGINE = "sdk" in settings.py to use the original hand-written loop (harness.py).
-Proof they behave the same:  python parity_test.py   (no Groq calls; 24 checks)
+Test without Groq:  python harness_test.py   (24 checks; expected results in harness_expected.json)

@@ -87,7 +87,7 @@ def draft_bar():
     a, b, _ = st.columns([1.3, 1, 2])
     if a.button("💾 Save draft as Proposed", type="primary", width="stretch"):
         S.proposed, S.draft, S.rated, S.ver = S.draft, None, True, S.ver + 1
-        v = E.save_contract(S.account, S.proposed, f"agent: {last_prompt()}", "app", "proposed")
+        E.save_contract(S.account, S.proposed, f"agent: {last_prompt()}", "app", "proposed")
         S.saved_proposed, S.pmeta = copy.deepcopy(S.proposed), E.load_contract(S.account, kind="proposed")[1]
         recalc()
         S.flash = f"Draft saved as Proposed v{S.pmeta['version']}."

@@ -407,8 +407,7 @@ def section_g():
 # ============================== H. harness ==============================
 def section_h():
     rep.start("H. HARNESS", "the loop around the LLM, with a scripted stand-in model")
-    from openai.types.chat import ChatCompletionMessage
-    from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageToolCall, Function
+    from langchain_core.messages import AIMessage
 
     class Fake:
         def __init__(self, script, stubborn=False, empty=False):
@@ -418,9 +417,8 @@ def section_h():
                 raise Exception("Error code: 400 - Tool choice is none, but model called a tool")
             if self.script and not force_answer:
                 calls = self.script.pop(0)
-                return ChatCompletionMessage(role="assistant", content="", tool_calls=[ChatCompletionMessageToolCall(
-                    id=f"c{i}", type="function", function=Function(name=n, arguments=json.dumps(a))) for i, (n, a) in enumerate(calls)]), 10
-            return ChatCompletionMessage(role="assistant", content="" if self.empty else "final answer"), 10
+                return AIMessage(content="", tool_calls=[{"name": n, "args": a, "id": f"c{i}"} for i, (n, a) in enumerate(calls)]), 10
+            return AIMessage(content="" if self.empty else "final answer"), 10
 
     v1, meta = E.load_contract("ACME01", version=1)
     def fresh():
@@ -467,23 +465,20 @@ def section_h():
 def section_i():
     rep.start("I. USER INTERFACE", "the app's screens and buttons, driven like a user would (temporary account ZTEST)")
     from streamlit.testing.v1 import AppTest
-    from openai.types.chat import ChatCompletionMessage
-    from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageToolCall, Function
+    from langchain_core.messages import AIMessage
     script = {"Pull the data for Z Test Account": [("load_account", {"account": "ZTEST"})],
               "increase total revenue by 1% using OB/3P discounts": [("solve_discount_for_target", {"products": [OB], "target_change_pct": 1})]}
 
     class Fake:
         def __init__(self, key): self.model, self.log, self.q = "fake", print, None
         def ask(self, msgs, menu, force_answer=False):
-            u = [(m["content"] if isinstance(m, dict) else m.content) for m in msgs        # old (dict) or LangGraph messages
-                 if (m["role"] == "user" if isinstance(m, dict) else m.type == "human")][-1]
+            u = [m.content for m in msgs if m.type == "human"][-1]
             if self.q is None:
                 self.q = list(script.get(u, []))
             if self.q and not force_answer:
                 n, a = self.q.pop(0)
-                return ChatCompletionMessage(role="assistant", content="", tool_calls=[ChatCompletionMessageToolCall(
-                    id="c", type="function", function=Function(name=n, arguments=json.dumps(a)))]), 1
-            return ChatCompletionMessage(role="assistant", content="ok"), 1
+                return AIMessage(content="", tool_calls=[{"name": n, "args": a, "id": "c"}]), 1
+            return AIMessage(content="ok"), 1
 
     make_scratch()                                   # fresh temporary account: no saved proposal yet
     E.save_contract("ZTEST", E.load_contract("ACME01", version=1)[0], "e2e start", "e2e")

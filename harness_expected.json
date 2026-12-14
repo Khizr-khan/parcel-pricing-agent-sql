@@ -1,0 +1,273 @@
+{
+ "load + solve (multi-step)": {
+  "tools": [
+   "load_account",
+   "solve_discount_for_target",
+   "get_pnl"
+  ],
+  "budget_left": [
+   19,
+   17,
+   16
+  ],
+  "errors": [
+   false,
+   false,
+   false
+  ],
+  "account": "BOLT02",
+  "revenue_change_pct": 2.0,
+  "answer_start": "final answer"
+ },
+ "analysis only": {
+  "tools": [
+   "get_stats",
+   "get_pnl",
+   "get_dilution"
+  ],
+  "budget_left": [
+   19,
+   18,
+   17
+  ],
+  "errors": [
+   false,
+   false,
+   false
+  ],
+  "account": "ACME01",
+  "revenue_change_pct": 0.0,
+  "answer_start": "final answer"
+ },
+ "two tools in one reply": {
+  "tools": [
+   "get_pnl",
+   "get_discounts"
+  ],
+  "budget_left": [
+   19,
+   18
+  ],
+  "errors": [
+   false,
+   false
+  ],
+  "account": "ACME01",
+  "revenue_change_pct": 0.0,
+  "answer_start": "final answer"
+ },
+ "optimizer heavy-first": {
+  "tools": [
+   "optimize_discounts"
+  ],
+  "budget_left": [
+   17
+  ],
+  "errors": [
+   false
+  ],
+  "account": "ACME01",
+  "revenue_change_pct": 2.0,
+  "answer_start": "final answer"
+ },
+ "unreachable target": {
+  "tools": [
+   "optimize_discounts"
+  ],
+  "budget_left": [
+   17
+  ],
+  "errors": [
+   false
+  ],
+  "account": "ACME01",
+  "revenue_change_pct": 0.0,
+  "answer_start": "final answer"
+ },
+ "surcharges + dim divisor": {
+  "tools": [
+   "set_surcharge_reduction",
+   "set_dim_divisor"
+  ],
+  "budget_left": [
+   19,
+   18
+  ],
+  "errors": [
+   false,
+   false
+  ],
+  "account": "ACME01",
+  "revenue_change_pct": 3.77,
+  "answer_start": "final answer"
+ },
+ "refusals (divisor 120, made-up tool)": {
+  "tools": [
+   "set_dim_divisor",
+   "set_fuel"
+  ],
+  "budget_left": [
+   19,
+   19
+  ],
+  "errors": [
+   true,
+   true
+  ],
+  "account": "ACME01",
+  "revenue_change_pct": 0.0,
+  "answer_start": "final answer"
+ },
+ "duplicate call blocked": {
+  "tools": [
+   "solve_reduction_for_target",
+   "solve_reduction_for_target"
+  ],
+  "budget_left": [
+   18,
+   18
+  ],
+  "errors": [
+   false,
+   true
+  ],
+  "account": "ACME01",
+  "revenue_change_pct": 0.0,
+  "answer_start": "final answer"
+ },
+ "stuck solver stopped": {
+  "tools": [
+   "solve_discount_for_target",
+   "solve_discount_for_target",
+   "solve_discount_for_target"
+  ],
+  "budget_left": [
+   18,
+   16,
+   14
+  ],
+  "errors": [
+   false,
+   false,
+   false
+  ],
+  "account": "ACME01",
+  "revenue_change_pct": 0.3,
+  "answer_start": "final answer"
+ },
+ "budget runs out": {
+  "tools": [
+   "optimize_discounts",
+   "optimize_discounts",
+   "optimize_discounts"
+  ],
+  "budget_left": [
+   17,
+   14,
+   11
+  ],
+  "errors": [
+   false,
+   false,
+   false
+  ],
+  "account": "ACME01",
+  "revenue_change_pct": 1.8,
+  "answer_start": "final answer"
+ },
+ "stubborn model (forced answer fails)": {
+  "tools": [
+   "get_pnl",
+   "get_pnl",
+   "get_pnl",
+   "get_pnl",
+   "get_pnl",
+   "get_pnl",
+   "get_pnl",
+   "get_pnl",
+   "get_pnl",
+   "get_pnl",
+   "get_pnl"
+  ],
+  "budget_left": [
+   19,
+   18,
+   17,
+   16,
+   15,
+   14,
+   13,
+   12,
+   11,
+   10,
+   9
+  ],
+  "errors": [
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false
+  ],
+  "account": "ACME01",
+  "revenue_change_pct": 0.0,
+  "answer_start": "(The model gave no answer; summary writt"
+ },
+ "empty answer": {
+  "tools": [
+   "solve_reduction_for_target"
+  ],
+  "budget_left": [
+   18
+  ],
+  "errors": [
+   false
+  ],
+  "account": "ACME01",
+  "revenue_change_pct": 1.0,
+  "answer_start": "(The model gave no answer; summary writt"
+ },
+ "user limit broken, then restored": {
+  "tools": [
+   "set_limits",
+   "set_surcharge_reduction",
+   "set_surcharge_reduction"
+  ],
+  "budget_left": [
+   20,
+   19,
+   18
+  ],
+  "errors": [
+   false,
+   false,
+   false
+  ],
+  "account": "ACME01",
+  "revenue_change_pct": 0.48,
+  "answer_start": "[Harness] The agent's final draft broke "
+ },
+ "no account loaded": {
+  "tools": [
+   "get_pnl",
+   "list_accounts"
+  ],
+  "budget_left": [
+   19,
+   19
+  ],
+  "errors": [
+   true,
+   false
+  ],
+  "account": null,
+  "revenue_change_pct": null,
+  "answer_start": "final answer"
+ }
+}

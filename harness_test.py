@@ -1,14 +1,15 @@
-"""PARITY TEST: the LangGraph engine (harness_lg.py) must behave exactly like the original loop (harness.py).
-No Groq calls: a scripted stand-in model plays the same conversation through both engines, then we compare
-tool calls, tool results, budget, final draft and answer. Also checks ChatGroq retry rules and the message format.
-Run:  python parity_test.py"""
+"""HARNESS TEST for the LangGraph agent (harness.py). No Groq calls: a scripted stand-in model plays each conversation.
+  1. 14 conversations: tool calls, budget, refusals, final draft and answer must match harness_expected.json
+     (recorded from the original hand-written loop, which was proven identical before it was removed).
+  2. ChatGroq retry rules, with simulated Groq errors.
+  3. The messages sent to Groq are in the right format.
+Run:  python harness_test.py"""
 import copy, json, os, time
 from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
-from openai.types.chat import ChatCompletionMessage
-from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageToolCall, Function
 from langchain_core.messages import AIMessage
-import engine as E, harness as H, harness_lg as LG, settings as S, tools as T
+import engine as E, harness as H, settings as S, tools as T
+LG = H
 
 OB, IB, FHD = "OB/3P SP", "IB/RB SP", "FHD"
 results = []
@@ -29,10 +30,9 @@ class Fake:
             raise Exception("Error code: 400 - Tool choice is none, but model called a tool")
         if self.script and not force_answer:
             calls = self.script.pop(0)
-            return ChatCompletionMessage(role="assistant", content="", tool_calls=[ChatCompletionMessageToolCall(
-                id=f"c{i}", type="function", function=Function(name=n, arguments=json.dumps(a)))
-                for i, (n, a) in enumerate(calls)]), 10
-        return ChatCompletionMessage(role="assistant", content="" if self.empty else self.answer), 10
+            return AIMessage(content="", tool_calls=[{"name": n, "args": a, "id": f"c{i}"}
+                                                     for i, (n, a) in enumerate(calls)]), 10
+        return AIMessage(content="" if self.empty else self.answer), 10
 
 
 SCRIPTS = {
@@ -61,27 +61,26 @@ SCRIPTS = {
 }
 
 
-def play(engine, spec):
+def play(spec):
     v1, meta = E.load_contract("ACME01", version=1)
     tools = T.Tools(None, None) if spec.get("start", "acme") is None else T.Tools("ACME01", v1, copy.deepcopy(v1), meta)
     brain = Fake(spec["script"], spec.get("stubborn", False), spec.get("empty", False))
-    lines = []
-    run = H.run_turn_sdk if engine == "sdk" else LG.run_turn
-    answer, steps = run("test request", [{"role": "user", "content": "earlier"}, {"role": "assistant", "content": "ok"}],
-                        tools, brain, lines.append)
-    clean = [{k: s[k] for k in ("tool", "args", "result", "budget_left")} for s in steps]
-    return answer, clean, tools.draft, tools.account
+    answer, steps = H.run_turn("test request", [{"role": "user", "content": "earlier"}, {"role": "assistant", "content": "ok"}],
+                               tools, brain, lambda x: None)
+    ch = round(tools.get_pnl()["total_revenue_change_pct"], 4) if tools.account else None
+    return {"tools": [s["tool"] for s in steps], "budget_left": [s["budget_left"] for s in steps],
+            "errors": [isinstance(s["result"], dict) and "error" in s["result"] for s in steps],
+            "account": tools.account, "revenue_change_pct": ch, "answer_start": answer[:40]}
 
 
-print("1. SAME CONVERSATION THROUGH BOTH ENGINES")
+EXPECTED = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "harness_expected.json")))
+print("1. CONVERSATIONS (expected results recorded from the original loop)")
 for name, spec in SCRIPTS.items():
-    a = play("sdk", spec)
-    b = play("langgraph", spec)
-    same = a[1] == b[1] and a[2] == b[2] and a[3] == b[3] and a[0] == b[0]
-    diff = "" if same else ("steps differ" if a[1] != b[1] else "draft differs" if a[2] != b[2] else
-                            f"answers differ: {a[0][:60]!r} vs {b[0][:60]!r}")
-    check(f"{name}: identical tool calls, results, budget, draft and answer", same,
-          diff or f"{len(a[1])} tool calls, budget left {a[1][-1]['budget_left'] if a[1] else S.BUDGET}")
+    got, want = play(spec), EXPECTED[name]
+    bad = [k for k in want if got[k] != want[k]]
+    check(f"{name}", not bad, f"{len(got['tools'])} tool calls, budget left {got['budget_left'][-1] if got['budget_left'] else S.BUDGET}"
+          + (f", revenue {got['revenue_change_pct']:+.2f}%" if got["revenue_change_pct"] else "")
+          if not bad else f"differs in {bad}: got {[got[k] for k in bad]} expected {[want[k] for k in bad]}")
 
 
 print("\n2. CHATGROQ RETRY RULES (simulated Groq errors)")
@@ -102,7 +101,7 @@ class FakeChat:
 
 
 def brain_with(errors):
-    b, seen, errs = LG.GroqBrain("not-a-real-key"), [], list(errors)
+    b, seen, errs = LG.Brain("not-a-real-key"), [], list(errors)
     b.log = lambda x: seen.append(("log", x))
     b._chat = lambda: FakeChat(errs, seen)
     return b, seen
@@ -166,4 +165,4 @@ m = AIMessage(content="", tool_calls=[{"name": "get_pnl", "args": {}, "id": "a"}
 fixed = LG.as_ai_message(m)
 check("a tool call with broken JSON is kept (inputs = {}) so the tool can refuse it", [c["name"] for c in fixed.tool_calls] == ["get_pnl", "get_stats"])
 
-print(f"\nPARITY SUMMARY: {sum(results)} passed, {len(results) - sum(results)} failed")
+print(f"\nHARNESS TEST SUMMARY: {sum(results)} passed, {len(results) - sum(results)} failed")
