@@ -171,16 +171,44 @@ class Tools:
         self.account, self.current, self.meta, self.proposed = a["account_id"], contract, meta, proposed
         self.seeded = E.is_blank(proposed)
         self.draft, self.limits = copy.deepcopy(contract if self.seeded else proposed), None
-        self.loaded = a["account_id"]
+        self.loaded, self.pmeta = a["account_id"], pmeta
         p = E.pnl(self.account, contract)
+        if self.seeded:
+            proposal = {"status": "blank (no saved proposal)", "draft_starts_from": "a copy of the current contract"}
+        else:
+            diff = self._diff_cells(contract, proposed)
+            rev_p = E.revenue(self.account, proposed)
+            proposal = {"status": f"saved proposal v{pmeta['version']}", "saved": f"{pmeta['saved_at']:%Y-%m-%d %H:%M}",
+                        "saved_by": pmeta["saved_by"], "note": pmeta["note"],
+                        "draft_starts_from": f"saved proposal v{pmeta['version']} (NOT the current contract)",
+                        "proposal_revenue_change_vs_current_pct": round(100 * (rev_p / p["Total revenue (total $)"] - 1), 2),
+                        "discount_cells_different_from_current": len(diff), "examples": diff[:8]}
         return {"done": f"loaded {a['account_id']} ({a['name']}), contract version {meta['version']} "
                         f"saved {meta['saved_at']:%Y-%m-%d %H:%M} by {meta['saved_by']}",
                 "segment": a["segment"], "description": a["description"], "packages": p["Packages"],
                 "adv": round(p["ADV (pkgs/day)"], 1), "total_revenue": round(p["Total revenue (total $)"], 2),
                 "operating_margin_pct": round(p["Operating margin %"], 2),
                 "effective_incentive_pct": round(p["Effective incentive %"], 2),
-                "proposal": ("blank (no saved proposal); changes will start from a copy of the current contract"
-                             if self.seeded else f"saved proposal v{pmeta['version']} loaded; changes build on it")}
+                "proposal": proposal}
+
+    def _draft_source(self):
+        if self.seeded:
+            return "a copy of the current contract (the proposal was blank)"
+        return f"saved proposal v{self.pmeta['version']}" if getattr(self, "pmeta", None) else "the proposal"
+
+    @staticmethod
+    def _diff_cells(a, b, product=None):
+        """Discount cells that differ between two contracts, as short lines (product weight-break zone: a -> b)."""
+        out = []
+        for p in ([product] if product else E.PRODUCTS):
+            rb = {(r["from_lb"], r["to_lb"]): r for r in b["discounts"].get(p, [])}
+            for r in a["discounts"].get(p, []):
+                s = rb.get((r["from_lb"], r["to_lb"]))
+                for z in E.ZONES:
+                    x, y = r.get(f"z{z}", 0), (s or {}).get(f"z{z}", 0)
+                    if s is None or abs(x - y) > 1e-9:
+                        out.append(f"{p} {r['from_lb']}-{r['to_lb']} lb z{z}: {x:g} -> {y:g}")
+        return out
 
     def get_stats(self, group_by="product", products=None, from_lb=None, to_lb=None, zones=None, scenario="current"):
         """Statistics of the account's shipments and money, grouped (computed in SQL)."""
@@ -214,7 +242,7 @@ class Tools:
                 inc_prod[p] = f"{x['Effective incentive %']:.2f}% -> {y['Effective incentive %']:.2f}%"
         viol = self.violations() if self.limits else None
         return {"account": self.account, "comparison": "current contract vs your proposal (draft)",
-                "proposal_started_from": "a copy of the current contract (the proposal was blank)" if self.seeded else None,
+                "proposal_started_from": self._draft_source(),
                 "products": ps or "ALL products combined (not one product)",
                 "limit_violations": viol or ("none" if self.limits else None),
                 "revenue_change_pct_by_product": by_prod or None,
@@ -252,7 +280,10 @@ class Tools:
     def get_discounts(self, product):
         self._need()
         p = norm_product(product)
-        return {"product": p, "min_charge": self.draft["min_charge"][p],
+        diff = self._diff_cells(self.current, self.draft, p)
+        return {"showing": "the working draft (proposal)", "draft_starts_from": self._draft_source(),
+                "cells_different_from_current": len(diff), "differences_from_current": diff[:20] or "none",
+                "product": p, "min_charge": self.draft["min_charge"][p],
                 "dim_divisor": (self.draft.get("dim_divisor") or {}).get(p, 139), "grid": self.draft["discounts"][p],
                 "note": "rows with locked=true are locked by the user: no tool can change them"}
 

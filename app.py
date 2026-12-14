@@ -10,7 +10,7 @@ import harness as H
 from tools import Tools
 
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
-st.set_page_config(page_title="Pricing Agent (SQL)", layout="wide")
+st.set_page_config(page_title="Pricing Agent", layout="wide")
 
 # ---------------- state ----------------
 S = st.session_state
@@ -158,7 +158,7 @@ def chat_panel(where):
     if S.get("pending"):                                   # step 2: run the agent
         msg = S.pending
         with box.chat_message("assistant"):
-            with st.spinner("Working on it… every number comes from SQL"):
+            with st.spinner("Working on it…"):
                 answer, steps, tools = run_agent(msg)
         S.pending = None
         if tools is not None:
@@ -178,7 +178,7 @@ def chat_panel(where):
 
 
 # ---------------- sidebar ----------------
-st.sidebar.title("Pricing Agent · SQL")
+st.sidebar.title("Pricing Agent")
 acc = accounts()
 labels = {a["account_id"]: f"{a['account_id']} · {a['name']}" for a in acc}
 st.sidebar.markdown(f"**Account:** {labels[S.account]}" if S.account in labels
@@ -427,7 +427,7 @@ with main:
         if res["Current"] is None:
             st.warning(f"No packages in {scope}. Widen the filters.")
             st.stop()
-        st.caption(f"Showing: **{scope}** · every number is calculated in SQL"
+        st.caption(f"Showing: **{scope}**"
                    + ("" if "Proposed" in cols else " · **Proposed is blank until you click 🔄 Rerate** (or ask the agent)"))
         dbase = "Proposed" if (S.draft_base == "proposed" and "Proposed" in cols) else "Current"
 
