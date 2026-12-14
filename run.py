@@ -31,7 +31,7 @@ def main():
     if tools.account:
         p = tools.get_pnl()
         log(f"\n[check] {tools.account}: total revenue {p['Total revenue (total $)']['current']:,.2f} -> "
-            f"{p['Total revenue (total $)']['draft']:,.2f} ({p['total_revenue_change_pct']:+.2f}%)  (not saved)")
+            f"{p['Total revenue (total $)']['proposed']:,.2f} ({p['total_revenue_change_pct']:+.2f}%)  (not saved)")
     print(f"log saved: {H.save_log(lines)}")
 
 

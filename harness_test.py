@@ -157,12 +157,38 @@ payload = [_convert_message_to_dict(m) for m in cap[-1]]
 roles = [m["role"] for m in payload]
 ai = next(m for m in payload if m["role"] == "assistant")
 tool_ids = [m["tool_call_id"] for m in payload if m["role"] == "tool"]
-check("conversation order: system, user, assistant (2 tool calls), tool, tool", roles == ["system", "user", "assistant", "tool", "tool"], str(roles))
+check("conversation order: rules, open-account note, user, assistant (2 tool calls), tool, tool",
+      roles == ["system", "system", "user", "assistant", "tool", "tool"], str(roles))
+check("the open-account note names the account", "ACME01" in payload[1]["content"], payload[1]["content"][:90])
 check("each tool result points to its tool call", tool_ids == [c["id"] for c in ai["tool_calls"]], str(tool_ids))
 check("tool call inputs are sent as JSON text", json.loads(ai["tool_calls"][1]["function"]["arguments"]) == {"product": OB})
 m = AIMessage(content="", tool_calls=[{"name": "get_pnl", "args": {}, "id": "a"}],
               invalid_tool_calls=[{"name": "get_stats", "args": "{bad json", "id": "b", "error": "x"}])
 fixed = LG.as_ai_message(m)
 check("a tool call with broken JSON is kept (inputs = {}) so the tool can refuse it", [c["name"] for c in fixed.tool_calls] == ["get_pnl", "get_stats"])
+
+print("\n4. REQUESTS STAY UNDER GROQ'S SIZE LIMIT")
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+big = "x" * 9000
+conv = ([SystemMessage(S.SYSTEM_PROMPT), HumanMessage("old question"), AIMessage("old answer " + "y" * 2000), HumanMessage("current request")]
+        + sum([[AIMessage(content="", tool_calls=[{"name": "get_stats", "args": {}, "id": f"t{i}"}]),
+                ToolMessage(big, tool_call_id=f"t{i}")] for i in range(4)], []))
+menu = H.build_menu()
+small = H.fit(conv, menu, S.REQUEST_TOKEN_LIMIT)
+check("a long conversation is trimmed under the limit", H.approx_tokens(small, menu) <= S.REQUEST_TOKEN_LIMIT,
+      f"{H.approx_tokens(conv, menu)} -> {H.approx_tokens(small, menu)} tokens")
+check("...the rules and the current request are kept", small[0].content == S.SYSTEM_PROMPT and any(m.content == "current request" for m in small))
+check("...the newest tool result is kept (shortened only as much as needed)", small[-1].content.startswith(big[:5000]))
+check("...tool calls and their results stay paired", [m.tool_call_id for m in small if isinstance(m, ToolMessage)]
+      == [c["id"] for m in small if isinstance(m, AIMessage) for c in (m.tool_calls or [])])
+b2, seen = brain_with(["Error code: 413 - Request too large for model on tokens per minute (TPM): Limit 8000, Requested 8040"])
+msg, _ = b2.ask(conv, menu)
+check("'request too large' error: trimmed and retried on the SAME model", msg.content == "ok" and b2.model == S.MODEL)
+b3, _ = brain_with(["Error code: 413 - Request too large"] * 2)
+try:
+    b3.ask(conv, menu); ok = False
+except H.RequestTooLarge:
+    ok = b3.model == S.MODEL
+check("still too large: a clear message, no switch to the smaller model", ok)
 
 print(f"\nHARNESS TEST SUMMARY: {sum(results)} passed, {len(results) - sum(results)} failed")

@@ -174,14 +174,14 @@ class Tools:
         self.loaded, self.pmeta, self.unsaved_base = a["account_id"], pmeta, False
         p = E.pnl(self.account, contract)
         if self.seeded:
-            proposal = {"status": "blank (no saved proposal)", "draft_starts_from": "a copy of the current contract"}
+            proposal = {"status": "blank (no saved proposal)", "proposal_starts_from": "a copy of the current contract"}
         else:
             diff = self._diff_cells(contract, proposed)
             pp = E.pnl(self.account, proposed)
             rev_p = pp["Total revenue (total $)"]
             proposal = {"status": f"saved proposal v{pmeta['version']}", "saved": f"{pmeta['saved_at']:%Y-%m-%d %H:%M}",
                         "saved_by": pmeta["saved_by"], "note": pmeta["note"],
-                        "draft_starts_from": f"saved proposal v{pmeta['version']} (NOT the current contract)",
+                        "proposal_starts_from": f"saved proposal v{pmeta['version']} (NOT the current contract)",
                         "proposal_total_revenue": round(rev_p, 2),
                         "proposal_revenue_change_vs_current_pct": round(100 * (rev_p / p["Total revenue (total $)"] - 1), 2),
                         "proposal_operating_margin_pct": round(pp["Operating margin %"], 2),
@@ -245,13 +245,13 @@ class Tools:
                 by_prod[p] = round(100 * (y["Total revenue (total $)"] / x["Total revenue (total $)"] - 1), 2)
                 inc_prod[p] = f"{x['Effective incentive %']:.2f}% -> {y['Effective incentive %']:.2f}%"
         viol = self.violations() if self.limits else None
-        return {"account": self.account, "comparison": "current contract vs your proposal (draft)",
+        return {"account": self.account, "comparison": "Current contract vs Proposed contract",
                 "proposal_started_from": self._draft_source(),
                 "products": ps or "ALL products combined (not one product)",
                 "limit_violations": viol or ("none" if self.limits else None),
                 "revenue_change_pct_by_product": by_prod or None,
                 "effective_incentive_by_product": inc_prod or None,
-                **{k: {"current": round(a[k], 2), "draft": round(b[k], 2),
+                **{k: {"current": round(a[k], 2), "proposed": round(b[k], 2),
                                               "change": round(b[k] - a[k], 2)} for k in KEY_LINES},
                 "total_revenue_change_pct": round(100 * (b["Total revenue (total $)"] / a["Total revenue (total $)"] - 1), 2)}
 
@@ -285,7 +285,7 @@ class Tools:
         self._need()
         p = norm_product(product)
         diff = self._diff_cells(self.current, self.draft, p)
-        return {"showing": "the working draft (proposal)", "draft_starts_from": self._draft_source(),
+        return {"showing": "the Proposed contract (working copy)", "proposal_starts_from": self._draft_source(),
                 "cells_different_from_current": len(diff), "differences_from_current": diff[:20] or "none",
                 "product": p, "min_charge": self.draft["min_charge"][p],
                 "dim_divisor": (self.draft.get("dim_divisor") or {}).get(p, 139), "grid": self.draft["discounts"][p],
@@ -369,7 +369,7 @@ class Tools:
         if not (r_hi - tol <= goal <= r_lo + tol):    # impossible: report the limit, DON'T touch the draft
             best = r_lo if goal > r_lo else r_hi
             start_rev = self._rev(start, ms)
-            return {"reachable": False, "draft_changed": False,
+            return {"reachable": False, "proposal_changed": False,
                     "note": "target not reachable with these discounts; draft left unchanged",
                     "best_possible_extra_change_pct": round(100 * (best - start_rev) / base_rev, 2),
                     "at_limit": ("even with NO discount at all (0% = full list price, the highest possible price) on the chosen "
@@ -381,7 +381,7 @@ class Tools:
             c, r = rev_at(mid)
             lo, hi = (mid, hi) if r > goal else (lo, mid)
         self.draft, _ = rev_at(round(hi, 4))
-        return {"reachable": True, "this_step_change_pct": round(100 * (goal - self._rev(start, ms)) / base_rev, 3), "discount_change_points": round(hi, 2),
+        return {"reachable": True, "this_step_change_pct": round(100 * (goal - self._rev(start, ms)) / base_rev, 3), "this_step_change_usd": round(goal - self._rev(start, ms), 2), "discount_change_points": round(hi, 2),
                 "products_changed": ps,
                 "zones_changed": zones or "all", "weights_changed": f"{from_lb or 1}-{to_lb or 150} lb", **self.get_pnl(),
                 "changed_product_view": self.get_pnl(ps), "changed_products_summary": self._summary(ps)}
@@ -409,7 +409,7 @@ class Tools:
         if not (r_hi - tol <= goal <= r_lo + tol):    # impossible: report the limit, DON'T touch the draft
             best = r_lo if goal > r_lo else r_hi
             start_rev = self._rev(start, ms)
-            return {"reachable": False, "draft_changed": False,
+            return {"reachable": False, "proposal_changed": False,
                     "note": "target not reachable with these surcharges; draft left unchanged",
                     "surcharges_considered": names,
                     "best_possible_extra_change_pct": round(100 * (best - start_rev) / base_rev, 2),
@@ -421,7 +421,7 @@ class Tools:
             _, r = rev_at(mid)
             lo, hi = (mid, hi) if r > goal else (lo, mid)
         self.draft, _ = rev_at(round(hi, 4))
-        return {"reachable": True, "this_step_change_pct": round(100 * (goal - self._rev(start, ms)) / base_rev, 3), "reduction_change_points": round(hi, 2),
+        return {"reachable": True, "this_step_change_pct": round(100 * (goal - self._rev(start, ms)) / base_rev, 3), "this_step_change_usd": round(goal - self._rev(start, ms), 2), "reduction_change_points": round(hi, 2),
                 "surcharges_changed": names,
                 "new_reductions": {n: self.draft["reductions"][n] for n in names}, **self.get_pnl()}
 
@@ -553,9 +553,9 @@ class Tools:
         r = self._rev(best, ms)
         if accept_best:                              # user asked for 'the best possible': write it to the draft
             self.draft = best
-            return {"reachable": False, "draft_changed": True, "note": f"target not reachable; BEST POSSIBLE applied "
+            return {"reachable": False, "proposal_changed": True, "note": f"target not reachable; BEST POSSIBLE applied "
                     f"({n_cells} cells at max {cap} pp)", **self.get_pnl()}
-        return {"reachable": False, "draft_changed": False,
+        return {"reachable": False, "proposal_changed": False,
                 "note": f"target not reachable with {n_cells} changeable cells at max {cap} pp each; draft left unchanged. "
                         "Options: allow a bigger max_change_pp, more products, or unlock breaks.",
                 "best_possible_extra_change_pct": round(100 * (r - start_rev) / base_rev, 2)}

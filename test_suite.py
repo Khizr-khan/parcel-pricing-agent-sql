@@ -25,7 +25,7 @@ def near(a, b, tol=TOL): return abs(a - b) <= tol
 def grid(c, p):          return c["discounts"][p]
 def same_grid(t, p):     return grid(t.draft, p) == grid(t.current, p)
 def same_reductions(t):  return t.draft["reductions"] == t.current["reductions"]
-def usd(t):              p = t.get_pnl()["Total revenue (total $)"]; return round(p["draft"] - p["current"], 2)
+def usd(t):              p = t.get_pnl()["Total revenue (total $)"]; return round(p["proposed"] - p["current"], 2)
 def has(ans, *words):    return all(w.lower() in ans.lower() for w in words)
 
 def cells_moved(t, p):

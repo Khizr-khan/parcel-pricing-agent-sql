@@ -341,7 +341,7 @@ def section_g():
         return t.get_pnl()["total_revenue_change_pct"]
     def usd(t):
         p = t.get_pnl()["Total revenue (total $)"]
-        return p["draft"] - p["current"]
+        return p["proposed"] - p["current"]
     run("G1", "list_accounts returns the 5 accounts", lambda: (len([a for a in fresh().list_accounts() if a["account"] != "ZTEST"]) == 5, ""))
     run("G2", "load_account finds 'bolt', 'Delta Furniture', 'ever05'",
         lambda: (all(T.Tools(None, None).load_account(n).get("done", "").startswith(f"loaded {i}") for n, i in

@@ -10,7 +10,8 @@ TEMPERATURE = 0.2
 MAX_LLM_CALLS = 12         # hard cap on LLM calls per chat message
 BUDGET = 20                # points per chat message; each tool costs points (below)
 HISTORY_MESSAGES = 6       # earlier chat messages sent to the model
-MAX_RESULT_CHARS = 9000    # tool results are cut to this (Groq token limits)
+MAX_RESULT_CHARS = 6000    # tool results are cut to this (Groq token limits)
+REQUEST_TOKEN_LIMIT = 6800  # Groq free tier: ~8,000 tokens per request incl. tool menu. Older content is trimmed above this
 
 # ---- business guardrails (enforced in tools.py, not by the LLM) ----
 DISCOUNT_LIMITS = (0, 90)      # % a discount cell can take
@@ -22,39 +23,39 @@ DIM_DIVISOR_LIMITS = (139, 250)  # contract dim divisor (FedEx list = 139)
 TOOL_RULES = {
     "list_accounts":   {"cost": 0, "about": "List the customer accounts in the database (id, name, segment, size, saved version)."},
     "load_account":    {"cost": 1, "about": "Load an account's LATEST SAVED contract from the database (by id or part of the name). "
-                                            "Use when the user asks for an account's data. Any unsaved draft of the previous "
+                                            "Use when the user asks for an account's data. Any unsaved proposal changes of the previous "
                                             "account is dropped."},
     "get_stats":       {"cost": 1, "about": "Statistics of the loaded account's shipments, grouped by product / zone / "
                                             "weight_break / month / das_type / all: packages, share, ADV, avg/median/p90 "
                                             "weight, dim-weight share, residential/DAS/AHS/oversize %, at-minimum %, list "
                                             "rate, incentive, revenue, cost and margin per package. Computed in SQL."},
     "get_history":     {"cost": 0, "about": "Saved contract versions of the loaded account (who saved, when, note)."},
-    "get_pnl":         {"cost": 1, "about": "P&L key lines for current vs draft contract, rolled up over the chosen products."},
-    "get_discounts":   {"cost": 1, "about": "Draft discount grid (% by weight break x zone 2-8) for one product, plus min charge."},
-    "get_surcharges":  {"cost": 1, "about": "All surcharges: list amounts by zone band and draft reduction %."},
-    "set_discount":    {"cost": 1, "about": "SET the draft discount of one product to an exact % (e.g. 'give 40% discount', "
+    "get_pnl":         {"cost": 1, "about": "P&L key lines for Current vs Proposed contract, rolled up over the chosen products."},
+    "get_discounts":   {"cost": 1, "about": "Proposed discount grid (% by weight break x zone 2-8) for one product, plus min charge."},
+    "get_surcharges":  {"cost": 1, "about": "All surcharges: list amounts by zone band and proposed reduction %."},
+    "set_discount":    {"cost": 1, "about": "SET the proposed discount of one product to an exact % (e.g. 'give 40% discount', "
                                             "'make it 90%'), optionally only some zones and/or a weight range. 0-90% allowed."},
-    "change_discount": {"cost": 1, "about": "Add (or subtract, if negative) percentage points to the draft discount of one product, "
+    "change_discount": {"cost": 1, "about": "Add (or subtract, if negative) percentage points to the proposed discount of one product, "
                                             "optionally only some zones and/or a weight range. Discounts stay within 0-90%."},
-    "set_surcharge_reduction": {"cost": 1, "about": "Set the draft reduction % (0-100) for one surcharge (name from get_surcharges)."},
+    "set_surcharge_reduction": {"cost": 1, "about": "Set the proposed reduction % (0-100) for one surcharge (name from get_surcharges)."},
     "solve_discount_for_target": {"cost": 2, "about": "Find ONE uniform change in discount points for the given products "
                                   "(optionally only some zones and/or weight breaks) so that revenue (all products' total by default) "
-                                  "changes by target_change_pct, ADDED on top of the draft (in % of current revenue; two +1% calls = +2% total). Writes to the draft."},
+                                  "changes by target_change_pct, ADDED on top of Proposed (in % of current revenue; two +1% calls = +2% total). Writes to Proposed."},
     "solve_reduction_for_target": {"cost": 2, "about": "Find ONE uniform change in reduction points (same for each chosen "
                                    "surcharge, kept within 0-100%) so that all products' total revenue changes by "
-                                   "target_change_pct, ADDED on top of the draft (in % of current revenue). Discounts are not touched. Writes to the draft."},
+                                   "target_change_pct, ADDED on top of Proposed (in % of current revenue). Discounts are not touched. Writes to Proposed."},
     "optimize_discounts": {"cost": 3, "about": "Hit a revenue target by changing discount CELLS (weight break x zone) by "
                            "DIFFERENT amounts, in a priority order, each cell by at most max_change_pp. Respects user locks "
                            "and keep_breaks/keep_zones. Use when the user wants the 'best'/'optimized' discounts or gives "
-                           "preferences or limits. Writes to the draft."},
-    "get_dilution":    {"cost": 1, "about": "Dilution = (draft total revenue - current) / current at the same volume, "
+                           "preferences or limits. Writes to Proposed."},
+    "get_dilution":    {"cost": 1, "about": "Dilution = (proposed total revenue - current) / current at the same volume, "
                                             "grouped by product, weight_break or zone."},
     "set_dim_divisor": {"cost": 1, "about": "Set the contract dim divisor (139-250) for some or all products. Dimensional "
                                             "weight = L x W x H / divisor; billable weight = max(actual, dimensional). FedEx "
                                             "list = 139; a HIGHER divisor = LOWER billable weight = LOWER price and revenue."},
     "set_limits":      {"cost": 0, "about": "Record the user's per-product limits (e.g. FHD revenue must not rise more than 2%). "
-                                            "The harness then ENFORCES them: a final draft that breaks a limit is replaced by "
-                                            "the best compliant draft. Call this FIRST whenever the user states such a limit."},
+                                            "The harness then ENFORCES them: a final Proposed that breaks a limit is replaced by "
+                                            "the best compliant one. Call this FIRST whenever the user states such a limit."},
     "reset_draft":     {"cost": 0, "about": "Undo all unsaved proposal changes: back to the saved proposal "
                                             "(or to a copy of current if there is no saved proposal)."},
 }
@@ -65,8 +66,12 @@ The data lives in a database with several accounts; every number you get comes f
 - Units: revenue and dilution changes are in % (e.g. +5.0%). Changes in margin %, incentive % or a discount are in
   points (e.g. +4.3 pts). Never write 'pp' or 'pts' for a revenue change.
 - Compare with the CURRENT contract unless the user asks otherwise (the app's P&L does the same).
-- Where the draft came from: repeat exactly what load_account / get_discounts / get_pnl report ('draft_starts_from',
-  'proposal_started_from'). Never guess. If a saved proposal exists, the draft is NOT a copy of the current contract:
+- Dollar amounts: copy them from the tool results (this_step_change_usd for one step, the 'change' of
+  'Total revenue (total $)' vs current). Never calculate a $ amount yourself.
+- Price impact on the customer (risk line): use revenue_change_pct_by_product (or own_revenue_change_pct) for the
+  changed product. Never estimate it from discount points or incentive %.
+- Where the proposal came from: repeat exactly what load_account / get_discounts / get_pnl report
+  ('proposal_starts_from', 'proposal_started_from'). Never guess. If a saved proposal exists, the draft is NOT a copy of the current contract:
   say which version it is and how it differs from current (revenue change, cells changed).
 - If no account is loaded and the request needs one, ask which account (you may call list_accounts to offer the names).
 - 'pull / load / open / show me account X' -> load_account. Report the account, saved version, revenue and margin.

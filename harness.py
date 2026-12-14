@@ -30,6 +30,10 @@ class DailyLimit(Exception):
     """Groq's per-day quota is used up."""
 
 
+class RequestTooLarge(Exception):
+    """One request is over Groq's per-request size limit even after trimming."""
+
+
 def nullable(schema):
     """Optional inputs may be sent as null by the model; allow it (Groq rejects the call otherwise)."""
     s = copy.deepcopy(schema)
@@ -46,6 +50,39 @@ def build_menu():
         "parameters": nullable(PARAMS[name])}} for name, rule in S.TOOL_RULES.items()]
 
 
+# =============================== keeping requests small ===============================
+def approx_tokens(messages, menu=None):
+    """Rough token count (4 characters ~ 1 token), including the tool menu."""
+    chars = sum(len(str(m.content)) + 40 * len(getattr(m, "tool_calls", None) or []) for m in messages)
+    return (chars + (len(json.dumps(menu)) if menu else 0)) // 4
+
+
+def fit(messages, menu, limit, hard=False):
+    """Keep one request under Groq's per-request token limit. Trims, in this order, until it fits:
+    1) older tool results (the last 2 stay whole)  2) earlier chat history  3) all tool results except the last
+    4) the newest tool result itself. The system rules and the user's current request are never cut."""
+    if not hard and approx_tokens(messages, menu) <= limit:
+        return messages
+    msgs = list(messages)
+    req = max(i for i, m in enumerate(msgs) if isinstance(m, HumanMessage))            # the current request
+    tool_idx = [i for i, m in enumerate(msgs) if isinstance(m, ToolMessage)]
+    for i in tool_idx[:-2]:
+        msgs[i] = ToolMessage(str(msgs[i].content)[:400] + " …(older result trimmed)", tool_call_id=msgs[i].tool_call_id)
+    if hard or approx_tokens(msgs, menu) > limit:                                      # drop earlier chat history
+        msgs = [m for i, m in enumerate(msgs) if not (0 < i < req and isinstance(m, (HumanMessage, AIMessage))
+                                                      and not getattr(m, "tool_calls", None))]
+    if hard or approx_tokens(msgs, menu) > limit:
+        for i, m in enumerate(msgs):
+            if isinstance(m, ToolMessage) and i != max(j for j, x in enumerate(msgs) if isinstance(x, ToolMessage)):
+                msgs[i] = ToolMessage(str(m.content)[:200] + " …(trimmed)", tool_call_id=m.tool_call_id)
+    over = approx_tokens(msgs, menu) - limit                                           # 4) last resort: the newest result
+    if over > 0 and any(isinstance(m, ToolMessage) for m in msgs):
+        k = max(j for j, x in enumerate(msgs) if isinstance(x, ToolMessage))
+        keep = max(1000, len(str(msgs[k].content)) - 4 * over - 100)
+        msgs[k] = ToolMessage(str(msgs[k].content)[:keep] + " …(cut to fit)", tool_call_id=msgs[k].tool_call_id)
+    return msgs
+
+
 # =============================== the LLM ===============================
 class Brain:
     """The LLM, via LangChain's ChatGroq. Only this class talks to Groq.
@@ -59,7 +96,8 @@ class Brain:
         return ChatGroq(model=self.model, api_key=self.api_key, temperature=S.TEMPERATURE, max_retries=1)
 
     def ask(self, messages, menu, force_answer=False):
-        retries_left, switched, waits_left = 2, False, 8
+        retries_left, switched, waits_left, shrunk = 2, False, 8, False
+        messages = fit(messages, menu, S.REQUEST_TOKEN_LIMIT)
         while True:
             try:
                 llm = self._chat()
@@ -69,6 +107,13 @@ class Brain:
                 return msg, (msg.usage_metadata or {}).get("total_tokens", 0)
             except Exception as e:
                 text = str(e).lower()
+                if "request too large" in text or "413" in text:                # one request over the size limit
+                    if not shrunk:                                              # trim hard once, same model
+                        shrunk, messages = True, fit(messages, menu, S.REQUEST_TOKEN_LIMIT, hard=True)
+                        self.log("[harness] request too large -> trimmed older results and history, retrying")
+                        continue
+                    raise RequestTooLarge("This request is too large for Groq's free tier. Start a new, shorter "
+                                          "question (one task at a time) and try again.") from None
                 if "per day" in text or "tpd" in text or "rpd" in text:         # DAILY limit: waiting won't help
                     raise DailyLimit("Groq daily token limit reached for this model. It resets gradually over 24 hours; "
                                      "try again later.") from None
@@ -125,8 +170,8 @@ def fallback_answer(tools):
     p = tools.get_pnl()
     tr, om = p["Total revenue (total $)"], p["Operating margin %"]
     return (f"(The model gave no answer; summary written by the harness.) Draft vs current: total revenue "
-            f"${tr['current']:,.0f} -> ${tr['draft']:,.0f} ({p['total_revenue_change_pct']:+.2f}%), operating margin "
-            f"{om['current']:.2f}% -> {om['draft']:.2f}%. Check the draft before applying.")
+            f"${tr['current']:,.0f} -> ${tr['proposed']:,.0f} ({p['total_revenue_change_pct']:+.2f}%), operating margin "
+            f"{om['current']:.2f}% -> {om['proposed']:.2f}%. Proposed is not saved yet.")
 
 
 def short(result):
@@ -314,9 +359,13 @@ def run_turn(user_msg, history, tools, brain, log=print):
     The agent's changes stay in tools.draft."""
     log(f"[harness] new request: {user_msg!r} | budget {S.BUDGET}, max {S.MAX_LLM_CALLS} LLM calls (LangGraph)")
     brain.log = log
-    past = [HumanMessage(m["content"]) if m["role"] == "user" else AIMessage(m["content"])
+    past = [HumanMessage(m["content"][:600]) if m["role"] == "user" else AIMessage(m["content"][:600])
             for m in history[-S.HISTORY_MESSAGES:]]
-    start = {"messages": [SystemMessage(S.SYSTEM_PROMPT)] + past + [HumanMessage(user_msg)],
+    rules = [SystemMessage(S.SYSTEM_PROMPT)]
+    if tools.account:                                       # the app's open account: the agent must not lose track of it
+        rules.append(SystemMessage(f"The app has account {tools.account} open now. Proposed = {tools._draft_source()}. "
+                                   "Work on this account unless the user names another one; do not load it again."))
+    start = {"messages": rules + past + [HumanMessage(user_msg)],
              "budget": S.BUDGET, "llm_calls": 0, "tokens": 0, "steps": [], "force_next": False, "forced": False,
              "fix_asked": False, "turn_start": copy.deepcopy(tools.draft), "best_ok": None, "answer": "", "next": ""}
     end = GRAPH.invoke(start, config={"configurable": {"tools": tools, "brain": brain, "log": log, "user_msg": user_msg},

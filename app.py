@@ -130,10 +130,10 @@ def run_agent(msg):
         lines = []
         answer, steps = H.run_turn(msg, hist, tools, H.Brain(key), log=lambda x: (print(x), lines.append(x)))
         H.save_log(lines + ["", "ANSWER:", answer])
-    except H.DailyLimit as e:
-        answer, steps = f"⏳ {e}", []
+    except (H.DailyLimit, H.RequestTooLarge) as e:              # a failed turn changes nothing
+        return f"⏳ {e}", [], None
     except Exception as e:
-        answer, steps = f"Error: {e}", []
+        return f"Error: {e}", [], None
     return answer, steps, tools
 
 
@@ -306,7 +306,7 @@ with main:
                 st.rerun()
 
         with tab_cur:
-            st.caption("The live contract. Click **Apply edits**, then **💾 Save edits** in the side panel.")
+            st.caption("The live contract. Click **Apply edits**, then **💾 Save** at the top.")
             grid_editor("current")
         with tab_prop:
             if E.is_blank(S.proposed):
@@ -416,6 +416,11 @@ with main:
             if label.startswith("ADV"): return f"{v:,.1f}"
             return pct(v) if label.endswith("%") else money(v)
 
+        def fmt_delta(label, d):                       # a change in a % line is in points
+            if label.endswith("%"):
+                return f"{d:+.1f} pts"
+            return fmt(label, d).replace("$-", "-$")
+
         REV = ["gross", "incentive", "net", "esc", "fsc", "total_rev"]
         nm = dict(E.LINES)
 
@@ -438,7 +443,7 @@ with main:
                     row["Proposed"] = ""
                 if "Proposed" in cols:
                     d = res["Proposed"][lab] - res["Current"][lab]
-                    row["Δ proposed vs current"] = "" if abs(d) < 1e-9 else fmt(lab, d).replace("$-", "-$")
+                    row["Δ proposed vs current"] = "" if abs(d) < 1e-9 else fmt_delta(lab, d)
                 out.append(row)
         table = pd.DataFrame(out).fillna("")
         order = ["Line", "Current", "Proposed"] + [c for c in table.columns if c not in ("Line", "Current", "Proposed")]
