@@ -285,10 +285,11 @@ with main:
     elif page == "Discounts":
         st.header(f"Discounts · {name}")
         prod = st.selectbox("Product", E.PRODUCTS)
+        st.caption("Values are discount % for each weight break (rows) and zone (columns).")
         tab_cur, tab_prop = st.tabs(["Current", "Proposed"])
         cfg = {"from_lb": st.column_config.NumberColumn("From lb", min_value=1, max_value=150, step=1),
                "to_lb": st.column_config.NumberColumn("To lb", min_value=1, max_value=150, step=1),
-               **{f"z{z}": st.column_config.NumberColumn(f"Zone {z} %", min_value=0, max_value=90, format="%.2f")
+               **{f"z{z}": st.column_config.NumberColumn(f"Zone {z}", min_value=0, max_value=90, format="%.2f")
                   for z in E.ZONES},
                "locked": st.column_config.CheckboxColumn("🔒 Locked", default=False)}
 
@@ -298,6 +299,7 @@ with main:
             if "locked" not in grid:
                 grid["locked"] = False
             grid["locked"] = grid["locked"].fillna(False).astype(bool)
+            grid = grid[["from_lb", "to_lb"] + [f"z{z}" for z in E.ZONES] + ["locked"]]   # lock column always last
             edited = st.data_editor(grid, column_config=cfg, num_rows="dynamic", hide_index=True, width="stretch",
                                     key=f"disc_{kind}_{prod}_{S.ver}")
             minc = st.number_input("Minimum net charge per package ($)" + (" (0 = no minimum)" if kind == "proposed" else ""),
@@ -330,7 +332,8 @@ with main:
                 zc = [f"z{z}" for z in E.ZONES]
                 new = pd.DataFrame(S.draft["discounts"][prod]).set_index(["from_lb", "to_lb"])[zc]
                 old = pd.DataFrame(base["discounts"][prod]).set_index(["from_lb", "to_lb"])[zc]
-                new.columns = old.columns = [f"Zone {z} %" for z in E.ZONES]
+                new.columns = old.columns = [f"Zone {z}" for z in E.ZONES]
+                new.index.names = old.index.names = ["From lb", "To lb"]
                 st.dataframe(highlight_changes(new, old).format("{:.2f}"), width="stretch")
                 st.write(f"Minimum net charge: **${S.draft['min_charge'].get(prod, 0):.2f}**")
             else:
