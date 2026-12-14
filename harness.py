@@ -21,6 +21,7 @@ from typing import Annotated, Optional, TypedDict
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph, add_messages
 
+import engine as E
 import settings as S
 from tools import PARAMS
 
@@ -69,8 +70,9 @@ def fit(messages, menu, limit, hard=False):
     for i in tool_idx[:-2]:
         msgs[i] = ToolMessage(str(msgs[i].content)[:400] + " …(older result trimmed)", tool_call_id=msgs[i].tool_call_id)
     if hard or approx_tokens(msgs, menu) > limit:                                      # drop earlier chat history
-        msgs = [m for i, m in enumerate(msgs) if not (0 < i < req and isinstance(m, (HumanMessage, AIMessage))
-                                                      and not getattr(m, "tool_calls", None))]
+        msgs = [m for i, m in enumerate(msgs) if not (0 < i < req and (
+            (isinstance(m, (HumanMessage, AIMessage)) and not getattr(m, "tool_calls", None))
+            or (isinstance(m, SystemMessage) and str(m.content).startswith("Earlier in this chat"))))]
     if hard or approx_tokens(msgs, menu) > limit:
         for i, m in enumerate(msgs):
             if isinstance(m, ToolMessage) and i != max(j for j, x in enumerate(msgs) if isinstance(x, ToolMessage)):
@@ -359,13 +361,19 @@ def run_turn(user_msg, history, tools, brain, log=print):
     The agent's changes stay in tools.draft."""
     log(f"[harness] new request: {user_msg!r} | budget {S.BUDGET}, max {S.MAX_LLM_CALLS} LLM calls (LangGraph)")
     brain.log = log
-    past = [HumanMessage(m["content"][:600]) if m["role"] == "user" else AIMessage(m["content"][:600])
-            for m in history[-S.HISTORY_MESSAGES:]]
-    rules = [SystemMessage(S.SYSTEM_PROMPT)]
-    if tools.account:                                       # the app's open account: the agent must not lose track of it
-        rules.append(SystemMessage(f"The app has account {tools.account} open now. Proposed = {tools._draft_source()}. "
-                                   "Work on this account unless the user names another one; do not load it again."))
-    start = {"messages": rules + past + [HumanMessage(user_msg)],
+    # earlier chat = context only, in ONE note, so the model can't mistake an old request for the current one
+    earlier = history[-S.HISTORY_MESSAGES:]
+    past = [SystemMessage("Earlier in this chat (ALREADY HANDLED, context only; do NOT act on these again):\n" +
+                          "\n".join(f"{'User' if m['role'] == 'user' else 'Agent'}: {m['content'][:400]}" for m in earlier))
+            ] if earlier else []
+    request = user_msg
+    if tools.account:                     # the app's open account, inside the request so the model can't miss it
+        try:
+            name = E.find_account(tools.account)["name"]
+        except Exception:
+            name = ""
+        request = (f"[Open in the app: account {tools.account} {name} · Proposed = {tools._draft_source()}]\n{user_msg}")
+    start = {"messages": [SystemMessage(S.SYSTEM_PROMPT)] + past + [HumanMessage(request)],
              "budget": S.BUDGET, "llm_calls": 0, "tokens": 0, "steps": [], "force_next": False, "forced": False,
              "fix_asked": False, "turn_start": copy.deepcopy(tools.draft), "best_ok": None, "answer": "", "next": ""}
     end = GRAPH.invoke(start, config={"configurable": {"tools": tools, "brain": brain, "log": log, "user_msg": user_msg},

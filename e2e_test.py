@@ -472,7 +472,7 @@ def section_i():
     class Fake:
         def __init__(self, key): self.model, self.log, self.q = "fake", print, None
         def ask(self, msgs, menu, force_answer=False):
-            u = [m.content for m in msgs if m.type == "human"][-1]
+            u = [m.content for m in msgs if m.type == "human"][-1].split("\n")[-1]   # drop the [Open in the app: ...] tag
             if self.q is None:
                 self.q = list(script.get(u, []))
             if self.q and not force_answer:

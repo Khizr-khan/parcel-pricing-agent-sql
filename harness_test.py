@@ -157,9 +157,10 @@ payload = [_convert_message_to_dict(m) for m in cap[-1]]
 roles = [m["role"] for m in payload]
 ai = next(m for m in payload if m["role"] == "assistant")
 tool_ids = [m["tool_call_id"] for m in payload if m["role"] == "tool"]
-check("conversation order: rules, open-account note, user, assistant (2 tool calls), tool, tool",
-      roles == ["system", "system", "user", "assistant", "tool", "tool"], str(roles))
-check("the open-account note names the account", "ACME01" in payload[1]["content"], payload[1]["content"][:90])
+check("conversation order: rules, user, assistant (2 tool calls), tool, tool",
+      roles == ["system", "user", "assistant", "tool", "tool"], str(roles))
+check("the request starts with the open account", payload[1]["content"].startswith("[Open in the app: account ACME01 Acme Home Goods"),
+      payload[1]["content"][:90])
 check("each tool result points to its tool call", tool_ids == [c["id"] for c in ai["tool_calls"]], str(tool_ids))
 check("tool call inputs are sent as JSON text", json.loads(ai["tool_calls"][1]["function"]["arguments"]) == {"product": OB})
 m = AIMessage(content="", tool_calls=[{"name": "get_pnl", "args": {}, "id": "a"}],
@@ -167,10 +168,27 @@ m = AIMessage(content="", tool_calls=[{"name": "get_pnl", "args": {}, "id": "a"}
 fixed = LG.as_ai_message(m)
 check("a tool call with broken JSON is kept (inputs = {}) so the tool can refuse it", [c["name"] for c in fixed.tool_calls] == ["get_pnl", "get_stats"])
 
-print("\n4. REQUESTS STAY UNDER GROQ'S SIZE LIMIT")
+print("\n4. EARLIER CHAT IS CONTEXT ONLY")
+cap.clear()
+LG.run_turn("new question", [{"role": "user", "content": "old request"}, {"role": "assistant", "content": "old answer"}],
+            T.Tools("ACME01", v1, copy.deepcopy(v1), meta), Capture([]), lambda x: None)
+sent = cap[-1]
+humans = [m for m in sent if m.type == "human"]
+check("only the latest message is a user request", len(humans) == 1 and humans[0].content.endswith("new question"), humans[0].content[-40:])
+check("earlier chat goes in one 'already handled' note", any(m.type == "system" and "ALREADY HANDLED" in m.content
+                                                              and "old request" in m.content for m in sent))
+t = T.Tools("ACME01", v1, copy.deepcopy(v1), meta)
+t.change_discount("OB/3P SP", -5)
+pn = t.get_pnl()
+check("get_pnl gives operating margin by product and the lowest one",
+      set(pn["operating_margin_by_product"]) == {OB, IB, FHD} and pn["lowest_margin_product"]["current"] in (OB, IB, FHD),
+      f"lowest now {pn['lowest_margin_product']}, OB/3P {pn['operating_margin_by_product'][OB]}")
+
+print("\n5. REQUESTS STAY UNDER GROQ'S SIZE LIMIT")
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 big = "x" * 9000
-conv = ([SystemMessage(S.SYSTEM_PROMPT), HumanMessage("old question"), AIMessage("old answer " + "y" * 2000), HumanMessage("current request")]
+conv = ([SystemMessage(S.SYSTEM_PROMPT), SystemMessage("Earlier in this chat (ALREADY HANDLED): " + "y" * 2000),
+         HumanMessage("current request")]
         + sum([[AIMessage(content="", tool_calls=[{"name": "get_stats", "args": {}, "id": f"t{i}"}]),
                 ToolMessage(big, tool_call_id=f"t{i}")] for i in range(4)], []))
 menu = H.build_menu()
