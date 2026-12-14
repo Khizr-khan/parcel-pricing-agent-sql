@@ -1,4 +1,6 @@
 """The harness: wraps the LLM and decides what it sees, what it may call, and when it must stop.
+This file holds the shared helpers and the ORIGINAL hand-written loop (engine "sdk").
+The default engine is LangGraph (harness_lg.py); the switch is settings.ENGINE (see the bottom of this file).
   build_menu()  -> tool list the LLM sees (only TOOL_RULES tools, with cost in the description)
   Brain         -> Groq client with fallback model
   run_turn()    -> the loop: LLM -> tool -> result -> LLM ... -> final answer
@@ -223,3 +225,15 @@ def save_log(lines):
     path = S.LOG_DIR / f"chat_{datetime.now():%Y%m%d_%H%M%S}.txt"
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
+
+
+# ---------------- engine switch: everyone imports Brain and run_turn from here ----------------
+SDKBrain, run_turn_sdk = Brain, run_turn
+if S.ENGINE == "langgraph":                                   # LangGraph + ChatGroq (harness_lg.py)
+    def Brain(api_key):                                      # noqa: F811
+        from harness_lg import GroqBrain
+        return GroqBrain(api_key)
+
+    def run_turn(user_msg, history, tools, brain, log=print):    # noqa: F811
+        from harness_lg import run_turn as lg_run_turn
+        return lg_run_turn(user_msg, history, tools, brain, log)

@@ -7,6 +7,9 @@ FALLBACK_MODEL = "openai/gpt-oss-20b"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 TEMPERATURE = 0.2
 
+# ---- agent engine ----
+ENGINE = "langgraph"       # "langgraph" (harness_lg.py, default) or "sdk" (the original hand-written loop in harness.py)
+
 # ---- harness limits ----
 MAX_LLM_CALLS = 12         # hard cap on LLM calls per chat message
 BUDGET = 20                # points per chat message; each tool costs points (below)

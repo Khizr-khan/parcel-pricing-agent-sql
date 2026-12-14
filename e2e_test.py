@@ -299,7 +299,7 @@ def drop_scratch():
 
 def section_f():
     rep.start("F. STORAGE", "save / load / versions on a temporary account ZTEST (your accounts are not touched)")
-    before = {r["account_id"]: r["n"] for r in E.q("SELECT account_id, count(*) AS n FROM contracts GROUP BY account_id")}
+    before = {r["account_id"]: r["n"] for r in E.q("SELECT account_id, count(*) AS n FROM contracts WHERE account_id <> 'ZTEST' GROUP BY account_id")}
     run("F1", "create temporary account with 400 packages; SQL derives its fields",
         lambda: (make_scratch() or E.q("SELECT count(*) AS n FROM shipments WHERE account_id='ZTEST' AND gross IS NOT NULL")[0]["n"] == 400, "400 packages priced"))
     acme, _ = E.load_contract("ACME01", version=1)
@@ -475,7 +475,8 @@ def section_i():
     class Fake:
         def __init__(self, key): self.model, self.log, self.q = "fake", print, None
         def ask(self, msgs, menu, force_answer=False):
-            u = [m for m in msgs if m["role"] == "user"][-1]["content"]
+            u = [(m["content"] if isinstance(m, dict) else m.content) for m in msgs        # old (dict) or LangGraph messages
+                 if (m["role"] == "user" if isinstance(m, dict) else m.type == "human")][-1]
             if self.q is None:
                 self.q = list(script.get(u, []))
             if self.q and not force_answer:
