@@ -184,6 +184,16 @@ check("get_pnl gives operating margin by product and the lowest one",
       set(pn["operating_margin_by_product"]) == {OB, IB, FHD} and pn["lowest_margin_product"]["current"] in (OB, IB, FHD),
       f"lowest now {pn['lowest_margin_product']}, OB/3P {pn['operating_margin_by_product'][OB]}")
 
+t2 = T.Tools("ACME01", v1, copy.deepcopy(v1), meta)
+ans, steps = LG.run_turn("Increase revenue a bit", [], t2, Fake([[("solve_discount_for_target", {"products": [OB], "target_change_pct": 1})]]),
+                         lambda x: None)
+check("'increase revenue a bit' (no number): change tools refuse, nothing changes",
+      "no number" in steps[0]["result"].get("error", "") and t2.draft == v1, steps[0]["result"].get("error", "")[:60])
+t3 = T.Tools("ACME01", v1, copy.deepcopy(v1), meta)
+ans, steps = LG.run_turn("Increase revenue by 1%", [], t3, Fake([[("solve_discount_for_target", {"products": [OB], "target_change_pct": 1})]]),
+                         lambda x: None)
+check("...with a number the change goes through", steps[0]["result"].get("reachable") is True and t3.draft != v1)
+
 print("\n5. REQUESTS STAY UNDER GROQ'S SIZE LIMIT")
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 big = "x" * 9000

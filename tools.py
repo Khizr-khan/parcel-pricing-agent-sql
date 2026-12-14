@@ -585,9 +585,15 @@ class Tools:
         self.draft = copy.deepcopy(self.current if self.seeded or saved is None or E.is_blank(saved) else saved)
         return {"done": f"proposal reset to {self._draft_source()}"}
 
+    CHANGE_TOOLS = ("set_discount", "change_discount", "set_surcharge_reduction", "set_dim_divisor",
+                    "solve_discount_for_target", "solve_reduction_for_target", "optimize_discounts")
+
     def call(self, name, args):
         if name not in S.TOOL_RULES:
             return {"error": f"unknown tool {name}"}
+        if getattr(self, "needs_number", False) and name in self.CHANGE_TOOLS:   # set by the harness per request
+            return {"error": "The user's request has no number (e.g. 'a bit'). Do not guess: ask the user how much "
+                             "(e.g. +1% or +$5,000) and change nothing yet."}
         try:
             return getattr(self, name)(**args)
         except Exception as e:                       # tool errors go back to the model, not crash the app

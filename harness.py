@@ -366,6 +366,10 @@ def run_turn(user_msg, history, tools, brain, log=print):
     past = [SystemMessage("Earlier in this chat (ALREADY HANDLED, context only; do NOT act on these again):\n" +
                           "\n".join(f"{'User' if m['role'] == 'user' else 'Agent'}: {m['content'][:400]}" for m in earlier))
             ] if earlier else []
+    # a change with no number ("increase revenue a bit") -> the change tools refuse, so the agent must ask
+    tools.needs_number = bool(re.search(r"\b(increase|raise|grow|boost|reduce|decrease|lower|cut|improve)\b", user_msg, re.I)
+                              and not re.search(r"\d|\b(one|two|three|four|five|six|seven|eight|nine|ten|half|double)\b",
+                                                user_msg, re.I))
     request = user_msg
     if tools.account:                     # the app's open account, inside the request so the model can't miss it
         try:
