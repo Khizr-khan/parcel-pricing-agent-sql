@@ -56,6 +56,10 @@ TOOL_RULES = {
     "set_limits":      {"cost": 0, "about": "Record the user's per-product limits (e.g. FHD revenue must not rise more than 2%). "
                                             "The harness then ENFORCES them: a final Proposed that breaks a limit is replaced by "
                                             "the best compliant one. Call this FIRST whenever the user states such a limit."},
+    "compare_scenarios": {"cost": 3, "about": "COMPARE several options side by side ('compare', 'which is better', "
+                          "'option A vs B'). Give every option in ONE call; each one is run from the same starting "
+                          "Proposed (they do not stack) and kept as a named scenario the user can view and pick in the app. "
+                          "Proposed itself is NOT changed. Each option = a list of steps using the change tools."},
     "reset_draft":     {"cost": 0, "about": "Undo all unsaved proposal changes: back to the saved proposal "
                                             "(or to a copy of current if there is no saved proposal)."},
 }
@@ -73,6 +77,9 @@ The data lives in a database with several accounts; every number you get comes f
 - Where the proposal came from: repeat exactly what load_account / get_discounts / get_pnl report
   ('proposal_starts_from', 'proposal_started_from'). Never guess. If a saved proposal exists, Proposed is NOT a copy of the current contract:
   say which version it is and how it differs from current (revenue change, cells changed).
+- Comparing options: call compare_scenarios ONCE with all options (never apply them one after another to Proposed).
+  Then answer with one short table (revenue, $ and % vs current, margin, customer price change) and a recommendation,
+  and say the user can view each scenario with the 'Viewing' dropdown and click 'Use as Proposed' to pick one.
 - Act ONLY on the user's latest message. Earlier messages are already handled: never repeat their tool calls or
   their answers. Answer exactly what the latest message asks, then stop.
 - Numbers you report must come from tool results in THIS turn. For margins by product use

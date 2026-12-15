@@ -194,6 +194,19 @@ ans, steps = LG.run_turn("Increase revenue by 1%", [], t3, Fake([[("solve_discou
                          lambda x: None)
 check("...with a number the change goes through", steps[0]["result"].get("reachable") is True and t3.draft != v1)
 
+t4 = T.Tools("ACME01", v1, copy.deepcopy(v1), meta)
+r = t4.call("compare_scenarios", {"options": [
+    {"name": "A", "steps": [{"tool": "change_discount", "args": {"product": OB, "points": -2}}]},
+    {"name": "B", "steps": [{"tool": "change_discount", "args": {"product": OB, "points": -4, "from_lb": 6, "to_lb": 20}}]}]})
+t5 = T.Tools("ACME01", v1, copy.deepcopy(v1), meta); t5.change_discount(OB, -4, from_lb=6, to_lb=20)
+check("compare_scenarios: options don't stack (B = B alone) and Proposed is unchanged",
+      t4.scenarios[1]["contract"] == t5.draft and t4.draft == v1 and [x["scenario"] for x in r["scenarios"]] == ["A", "B"],
+      f"A {r['scenarios'][0]['change_vs_current_pct']}%, B {r['scenarios'][1]['change_vs_current_pct']}%")
+ans, steps = LG.run_turn("Increase revenue a bit", [], T.Tools("ACME01", v1, copy.deepcopy(v1), meta),
+                         Fake([[("compare_scenarios", {"options": [{"name": "A", "steps": [{"tool": "change_discount",
+                                                                    "args": {"product": OB, "points": -2}}]}]})]]), lambda x: None)
+check("...and the no-number guard also refuses a comparison", "no number" in steps[0]["result"].get("error", ""))
+
 print("\n5. REQUESTS STAY UNDER GROQ'S SIZE LIMIT")
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 big = "x" * 9000

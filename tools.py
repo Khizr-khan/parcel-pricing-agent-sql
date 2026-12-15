@@ -1,5 +1,5 @@
 """Tools the agent can call. No AI and no business math in here: every number comes from a SQL query (engine.py).
-Every write goes to a DRAFT contract; only the user's Save stores it in the database.
+Every write goes to the working Proposed contract (self.draft); only the user's Save stores it in the database.
 Guardrails (limits, names, locked fuel, locked weight breaks) are enforced here."""
 import copy
 import engine as E
@@ -97,7 +97,18 @@ PARAMS = {'list_accounts': {'type': 'object', 'properties': {}},
                                                                      'description': "% of ALL products' total revenue."},
                                                'target_change_usd': {'type': 'number', 'description': 'Target as dollars, e.g. 1000 for +$1,000 or -1000. Use instead of target_change_pct when the user gives an amount.'},},
                                 'required': []},
- 'reset_draft': {'type': 'object', 'properties': {}}}
+ 'reset_draft': {'type': 'object', 'properties': {}},
+ 'compare_scenarios': {'type': 'object', 'properties': {'options': {'type': 'array', 'description': 'One entry per option (2-5).',
+     'items': {'type': 'object', 'properties': {
+         'name': {'type': 'string', 'description': "Short label, e.g. 'A: -2 pts all'."},
+         'steps': {'type': 'array', 'description': 'The changes that make this option, applied in order.',
+                   'items': {'type': 'object', 'properties': {
+                       'tool': {'type': 'string', 'enum': ['change_discount', 'set_discount', 'set_surcharge_reduction',
+                                                           'set_dim_divisor', 'solve_discount_for_target', 'optimize_discounts']},
+                       'args': {'type': 'object', 'description': "That tool's own inputs, e.g. "
+                                "{'product': 'OB/3P SP', 'points': -4, 'from_lb': 6, 'to_lb': 20}."}},
+                       'required': ['tool', 'args']}}},
+         'required': ['name', 'steps']}}}, 'required': ['options']}}
 
 
 _SURCH = None
@@ -139,6 +150,7 @@ class Tools:
     def __init__(self, account, current, draft=None, meta=None, seeded=False):
         """current = the live contract (baseline); draft = where the agent works (the proposal, or a copy of current
         when the proposal is blank: seeded=True)."""
+        self.scenarios = []                          # options from compare_scenarios: [{name, contract, row}]
         self.account, self.current, self.meta = account, current, meta or {}
         self.draft = copy.deepcopy(draft or current) if current else None
         self.seeded = seeded
@@ -170,7 +182,7 @@ class Tools:
         proposed, pmeta = E.load_contract(a["account_id"], kind="proposed")
         self.account, self.current, self.meta, self.proposed = a["account_id"], contract, meta, proposed
         self.seeded = E.is_blank(proposed)
-        self.draft, self.limits = copy.deepcopy(contract if self.seeded else proposed), None
+        self.draft, self.limits, self.scenarios = copy.deepcopy(contract if self.seeded else proposed), None, []
         self.loaded, self.pmeta, self.unsaved_base = a["account_id"], pmeta, False
         p = E.pnl(self.account, contract)
         if self.seeded:
@@ -585,13 +597,56 @@ class Tools:
         self.draft = copy.deepcopy(self.current if self.seeded or saved is None or E.is_blank(saved) else saved)
         return {"done": f"proposal reset to {self._draft_source()}"}
 
+    # ---- scenarios: compare options side by side without stacking them ----
+    def compare_scenarios(self, options):
+        """Run each option from the SAME starting Proposed, keep each result as a named scenario, then put Proposed
+        back exactly as it was. Returns one comparison table."""
+        self._need()
+        if not options:
+            return {"error": "give at least one option"}
+        start, rows = copy.deepcopy(self.draft), []
+        base_rev = E.revenue(self.account, self.current)
+        for opt in options[:5]:
+            name = str(opt.get("name") or f"Option {len(rows) + 1}")[:40]
+            self.draft, errors = copy.deepcopy(start), []
+            for st in opt.get("steps") or []:
+                tool, args = st.get("tool"), dict(st.get("args") or {})
+                if tool not in self.CHANGE_TOOLS:
+                    errors.append(f"{tool}: not a change tool")
+                    continue
+                if tool == "optimize_discounts":
+                    args.setdefault("accept_best", True)          # in a comparison, show the best this option can do
+                r = self.call(tool, args)
+                if isinstance(r, dict) and r.get("error"):
+                    errors.append(f"{tool}: {r['error']}")
+            pn = self.get_pnl()
+            tot = pn["Total revenue (total $)"]
+            row = {"scenario": name, "total_revenue": tot["proposed"],
+                   "change_vs_current_usd": round(tot["proposed"] - base_rev, 2),
+                   "change_vs_current_pct": round(100 * (tot["proposed"] / base_rev - 1), 2),
+                   "operating_margin_pct": pn["Operating margin %"]["proposed"],
+                   "customer_price_change_pct_by_product": {p: v for p, v in (pn.get("revenue_change_pct_by_product") or {}).items() if v},
+                   "packages_at_minimum": pn["Packages at minimum"]["proposed"]}
+            worst = max(row["customer_price_change_pct_by_product"].values(), default=0)
+            row["usd_per_1pct_customer_price_change"] = round(row["change_vs_current_usd"] / worst, 0) if worst > 0 else None
+            if errors:
+                row["errors"] = errors
+            rows.append(row)
+            self.scenarios = [s for s in self.scenarios if s["name"] != name] + [{"name": name, "contract": copy.deepcopy(self.draft), "row": row}]
+        self.draft = start                                             # Proposed is left exactly as it was
+        ok = [r for r in rows if not r.get("errors")]
+        best = max(ok, key=lambda r: r["total_revenue"])["scenario"] if ok else None
+        return {"scenarios": rows, "most_revenue": best,
+                "note": "Proposed was NOT changed. Each scenario was run from the same start; the user can view each one "
+                        "with the 'Viewing' dropdown in the app and click 'Use as Proposed' to pick one."}
+
     CHANGE_TOOLS = ("set_discount", "change_discount", "set_surcharge_reduction", "set_dim_divisor",
                     "solve_discount_for_target", "solve_reduction_for_target", "optimize_discounts")
 
     def call(self, name, args):
         if name not in S.TOOL_RULES:
             return {"error": f"unknown tool {name}"}
-        if getattr(self, "needs_number", False) and name in self.CHANGE_TOOLS:   # set by the harness per request
+        if getattr(self, "needs_number", False) and name in self.CHANGE_TOOLS + ("compare_scenarios",):  # set per request
             return {"error": "The user's request has no number (e.g. 'a bit'). Do not guess: ask the user how much "
                              "(e.g. +1% or +$5,000) and change nothing yet."}
         try:

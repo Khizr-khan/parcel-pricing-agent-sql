@@ -467,7 +467,11 @@ def section_i():
     from streamlit.testing.v1 import AppTest
     from langchain_core.messages import AIMessage
     script = {"Pull the data for Z Test Account": [("load_account", {"account": "ZTEST"})],
-              "increase total revenue by 1% using OB/3P discounts": [("solve_discount_for_target", {"products": [OB], "target_change_pct": 1})]}
+              "increase total revenue by 1% using OB/3P discounts": [("solve_discount_for_target", {"products": [OB], "target_change_pct": 1})],
+              "compare three OB/3P options": [("compare_scenarios", {"options": [
+                  {"name": "A: -2 pts all", "steps": [{"tool": "change_discount", "args": {"product": OB, "points": -2}}]},
+                  {"name": "B: -4 pts 6-20 lb", "steps": [{"tool": "change_discount", "args": {"product": OB, "points": -4, "from_lb": 6, "to_lb": 20}}]},
+                  {"name": "C: -10 pts z7-8", "steps": [{"tool": "change_discount", "args": {"product": OB, "points": -10, "zones": [7, 8]}}]}]})]}
 
     class Fake:
         def __init__(self, key): self.model, self.log, self.q = "fake", print, None
@@ -538,6 +542,38 @@ def section_i():
             lambda: (cur == prop and E.is_blank(E.load_contract("ZTEST", kind="proposed")[0]), f"current v{m['version']}"))
         at.session_state["current"]["min_charge"][FHD] = 11.11; at.run(); click("💾 Save")
         run("I12", "editing Current and Save stores a new current version", lambda: (E.load_contract("ZTEST")[0]["min_charge"][FHD] == 11.11, ""))
+        prop_before = copy.deepcopy(at.session_state["proposed"])
+        send("compare three OB/3P options")
+        names = [sc["name"] for sc in at.session_state["scenarios"]]
+        run("I14", "comparing options keeps 3 scenarios and leaves Proposed unchanged (no yellow 'unsaved' box)",
+            lambda: (names == ["A: -2 pts all", "B: -4 pts 6-20 lb", "C: -10 pts z7-8"] and at.session_state["proposed"] == prop_before
+                     and not any(x.label == "💾 Save" for x in at.button), str(names)))
+        vb = [x for x in at.selectbox if "Viewing" in x.label]
+        run("I15", "a 'Viewing' dropdown lists Proposed and the 3 scenarios", lambda: (len(vb) == 1 and list(vb[0].options) ==
+                                                                                       ["Proposed"] + names, str(vb[0].options if vb else None)))
+        at.sidebar.radio[0].set_value("P&L").run()
+        comp = at.dataframe[0].value
+        run("I16", "P&L shows a 'Scenarios compared' table with every scenario (Proposed too once it is rated)",
+            lambda: ([i for i in comp.index if i != "Proposed"] == names and "Δ vs Current" in comp.columns
+                     and ("Proposed" in comp.index) == (bool(at.session_state["rated"]) and not E.is_blank(at.session_state["proposed"])),
+                     str(list(comp.index))))
+        [x for x in at.selectbox if "Viewing" in x.label][0].set_value("B: -4 pts 6-20 lb").run()
+        full = at.dataframe[1].value
+        exp_b = E.pnl("ZTEST", at.session_state["scenarios"][1]["contract"])["Total revenue (total $)"]
+        got_b = full.set_index("Line").loc["Total revenue (total $)", "Scenario B: -4 pts 6-20 lb"]
+        run("I17", "picking scenario B in Viewing: the full P&L shows Current vs Scenario B",
+            lambda: (list(full.columns)[:3] == ["Line", "Current", "Scenario B: -4 pts 6-20 lb"] and got_b == f"${exp_b:,.2f}", got_b))
+        at.sidebar.radio[0].set_value("Discounts").run()
+        run("I18", "...and the Discounts screen shows Scenario B in its second tab (same choice on every screen)",
+            lambda: ([t.label for t in at.tabs] == ["Current", "Scenario B: -4 pts 6-20 lb"], str([t.label for t in at.tabs])))
+        click("Use as Proposed")
+        run("I19", "'Use as Proposed' copies scenario B into Proposed (unsaved), Viewing goes back to Proposed",
+            lambda: (at.session_state["proposed"] == at.session_state["scenarios"][1]["contract"] and at.session_state["view"] == "Proposed"
+                     and any(x.label == "💾 Save" for x in at.button), ""))
+        click("Clear scenarios")
+        run("I20", "'Clear scenarios' removes the dropdown", lambda: (not at.session_state["scenarios"]
+                                                                     and not any("Viewing" in x.label for x in at.selectbox), ""))
+        click("Discard changes")
         at2 = AppTest.from_file(os.path.join(HERE, "app.py"), default_timeout=180).run()
         at2.text_area[0].set_value("Pull the data for Z Test Account"); [b for b in at2.button if b.label == "Send"][0].click().run()
         run("I13", "a new session loads the latest saved version", lambda: (at2.session_state["current"]["min_charge"][FHD] == 11.11, f"v{at2.session_state['meta']['version']}"))

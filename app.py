@@ -16,7 +16,7 @@ st.set_page_config(page_title="Pricing Agent", layout="wide")
 S = st.session_state
 for k, v in {"account": None, "meta": None, "pmeta": None, "saved_current": None, "current": None,
              "saved_proposed": None, "proposed": None, "change_note": None,
-             "rated": False, "chat": [], "ver": 0}.items():
+             "rated": False, "chat": [], "ver": 0, "scenarios": [], "view": "Proposed"}.items():
     S.setdefault(k, v)
 
 
@@ -26,13 +26,15 @@ def recalc():
               "proposed": copy.deepcopy(S.proposed) if S.rated else None}
 
 
-def open_account(account_id, keep_rated=False):
+def open_account(account_id, keep_rated=False, keep_scenarios=False):
     cur, meta = E.load_contract(account_id)
     prop, pmeta = E.load_contract(account_id, kind="proposed")
     S.account, S.meta, S.pmeta = account_id, meta, pmeta
     S.saved_current, S.current = cur, copy.deepcopy(cur)
     S.saved_proposed, S.proposed = prop, copy.deepcopy(prop)
     S.rated, S.change_note = (S.rated if keep_rated else False), None
+    if not keep_scenarios:
+        S.scenarios, S.view_reset = [], True
     S.ver += 1
     recalc()
 
@@ -98,7 +100,39 @@ def status_strip():
         S.change_note, S.flash = None, "Saved " + " and ".join(done) + "."
         st.rerun()
     if b.button("↩ Discard changes", width="stretch"):
-        open_account(S.account, keep_rated=True)
+        open_account(S.account, keep_rated=True, keep_scenarios=True)
+        st.rerun()
+
+
+def view_contract():
+    """What the second column shows on every screen: Proposed, or the scenario picked in the 'Viewing' dropdown."""
+    for sc in S.scenarios:
+        if S.view == sc["name"]:
+            return f"Scenario {sc['name']}", sc["contract"], True
+    return "Proposed", S.proposed, False
+
+
+def scenario_bar():
+    """Shown on every screen when the agent compared options: pick which one to look at, use one, or clear them."""
+    if not S.scenarios:
+        return
+    names = ["Proposed"] + [sc["name"] for sc in S.scenarios]
+    if S.pop("view_reset", False) or S.get("view") not in names:
+        S.view = "Proposed"
+    a, b, c = st.columns([2.2, 1.1, 1])
+    a.selectbox(f"👁 Viewing · {len(S.scenarios)} scenarios", names, key="view",
+                help="Pick Proposed or a scenario the agent compared. Every screen shows your pick against Current.")
+    is_sc = S.view != "Proposed"
+    if b.button("✅ Use as Proposed", disabled=not is_sc, width="stretch",
+                help="Copy this scenario into Proposed (not saved until you click Save)"):
+        sc = next(x for x in S.scenarios if x["name"] == S.view)
+        S.proposed, S.rated, S.change_note = copy.deepcopy(sc["contract"]), True, f"scenario: {sc['name']}"
+        S.view_reset, S.ver = True, S.ver + 1
+        recalc()
+        S.flash = f"Scenario {sc['name']} is now Proposed (not saved yet)."
+        st.rerun()
+    if c.button("🗑 Clear scenarios", width="stretch"):
+        S.scenarios, S.view_reset = [], True
         st.rerun()
 
 
@@ -170,6 +204,11 @@ def chat_panel(where):
                 S.saved_current, S.current = cur, copy.deepcopy(cur)
                 S.saved_proposed, S.proposed = prop, copy.deepcopy(prop)
                 S.rated, S.change_note, S.ver = False, None, S.ver + 1
+                S.scenarios, S.view_reset = [], True
+            if tools.scenarios:                               # options the agent compared: keep them, newest win
+                new = {sc["name"] for sc in tools.scenarios}
+                S.scenarios = [sc for sc in S.scenarios if sc["name"] not in new] + tools.scenarios
+                S.view_reset = True
             if S.account and tools.draft is not None:          # the agent's changes go straight into Proposed
                 start = S.current if E.is_blank(S.proposed) else S.proposed
                 if tools.draft != start:
@@ -238,6 +277,8 @@ with main:
         st.stop()
     name = labels[S.account]
     status_strip()
+    scenario_bar()
+    vlabel, vcontract, viewing_scenario = view_contract()
 
     # ---------------- Shipments ----------------
     if page == "Shipments":
@@ -268,7 +309,7 @@ with main:
         st.header(f"Discounts · {name}")
         prod = st.selectbox("Product", E.PRODUCTS)
         st.caption("Values are discount % for each weight break (rows) and zone (columns).")
-        tab_cur, tab_prop = st.tabs(["Current", "Proposed"])
+        tab_cur, tab_prop = st.tabs(["Current", vlabel])
         cfg = {"from_lb": st.column_config.NumberColumn("From lb", min_value=1, max_value=150, step=1),
                "to_lb": st.column_config.NumberColumn("To lb", min_value=1, max_value=150, step=1),
                **{f"z{z}": st.column_config.NumberColumn(f"Zone {z}", min_value=0, max_value=90, format="%.2f")
@@ -309,7 +350,16 @@ with main:
             st.caption("The live contract. Click **Apply edits**, then **💾 Save** at the top.")
             grid_editor("current")
         with tab_prop:
-            if E.is_blank(S.proposed):
+            if viewing_scenario:
+                st.caption(f"**{vlabel}** (read-only). **Yellow = different from Current.** "
+                           "To edit it, click **✅ Use as Proposed** above.")
+                zc = [f"z{z}" for z in E.ZONES]
+                new = pd.DataFrame(vcontract["discounts"][prod]).set_index(["from_lb", "to_lb"])[zc]
+                old = pd.DataFrame(S.current["discounts"][prod]).set_index(["from_lb", "to_lb"])[zc]
+                new.columns = old.columns = [f"Zone {z}" for z in E.ZONES]
+                new.index.names = old.index.names = ["From lb", "To lb"]
+                st.dataframe(highlight_changes(new, old).format("{:.2f}"), width="stretch")
+            elif E.is_blank(S.proposed):
                 st.caption("What-if contract, empty for now. **0 = default** (0% discount = list price; minimum 0 = none). "
                            "Fill it by hand, with *Copy current → proposed*, or ask the agent.")
                 grid_editor("proposed")
@@ -331,14 +381,15 @@ with main:
         st.header(f"Surcharges · {name}")
         st.caption("2026 list amounts by zone band. Current = live contract; Proposed = what-if (**0 = default**: "
                    "0% reduction, dim divisor 139, fuel 25%).")
-        if not E.is_blank(S.proposed):
+        if not E.is_blank(vcontract):
             eff = lambda v, d: v if v else d                     # 0 in Proposed = the default
-            diffs = [f"{n}: {S.current['reductions'].get(n, 0):g}% → {S.proposed['reductions'].get(n, 0):g}%"
-                     for n in S.current["reductions"] if abs(S.current["reductions"].get(n, 0) - S.proposed["reductions"].get(n, 0)) > 1e-9]
-            diffs += [f"{p} dim divisor: {S.current['dim_divisor'].get(p, 139):g} → {eff(S.proposed['dim_divisor'].get(p, 0), 139):g}"
-                      for p in E.PRODUCTS if abs(S.current["dim_divisor"].get(p, 139) - eff(S.proposed["dim_divisor"].get(p, 0), 139)) > 1e-9]
-            if diffs:
-                st.info("**Proposed differs from Current:** " + " · ".join(diffs))
+            diffs = [f"{n}: {S.current['reductions'].get(n, 0):g}% → {vcontract['reductions'].get(n, 0):g}%"
+                     for n in S.current["reductions"] if abs(S.current["reductions"].get(n, 0) - vcontract["reductions"].get(n, 0)) > 1e-9]
+            diffs += [f"{p} dim divisor: {S.current['dim_divisor'].get(p, 139):g} → {eff(vcontract['dim_divisor'].get(p, 0), 139):g}"
+                      for p in E.PRODUCTS if abs(S.current["dim_divisor"].get(p, 139) - eff(vcontract["dim_divisor"].get(p, 0), 139)) > 1e-9]
+            st.info(f"**{vlabel} differs from Current:** " + (" · ".join(diffs) if diffs else "no surcharge or dim divisor changes"))
+        if viewing_scenario:
+            st.caption("The table below is Current and Proposed (editable). Pick **Proposed** in *Viewing* to edit.")
         counts = surcharge_counts(S.account)
         tbl = pd.DataFrame([{"Surcharge": n, **{b: v for b, v in zip(E.BANDS, vals)},
                              "Current reduction %": float(S.current["reductions"].get(n, 0)),
@@ -401,15 +452,38 @@ with main:
         sel, lb, zn, scope = filters("pnl")
         if stale:
             st.warning("Inputs changed since the last rerate. Click **🔄 Rerate** in the side panel.")
+        second = vlabel                                          # "Proposed" or "Scenario …" (the Viewing dropdown)
         cols = {"Current": S.calc["current"]}
-        if S.calc["proposed"] is not None:
-            cols["Proposed"] = S.calc["proposed"]
+        if viewing_scenario:
+            cols[second] = vcontract
+        elif S.calc["proposed"] is not None:
+            cols[second] = S.calc["proposed"]
         res = {k: E.pnl(S.account, c, sel, lb, zn) for k, c in cols.items()}       # one SQL query per column
         if res["Current"] is None:
             st.warning(f"No packages in {scope}. Widen the filters.")
             st.stop()
-        st.caption(f"Showing: **{scope}** · Δ = Proposed minus Current"
-                   + ("" if "Proposed" in cols else " · **Proposed is blank until you click 🔄 Rerate** (or ask the agent)"))
+        if S.scenarios:                                          # all scenarios at a glance
+            base = res["Current"]
+            comp = []
+            for nm_, c_ in [("Proposed", S.calc["proposed"])] + [(sc["name"], sc["contract"]) for sc in S.scenarios]:
+                if c_ is None or E.is_blank(c_):                     # a blank proposal (= list price) is no option
+                    continue
+                r_ = E.pnl(S.account, c_, sel, lb, zn)
+                d_ = r_["Total revenue (total $)"] - base["Total revenue (total $)"]
+                comp.append({"Scenario": nm_, "Total revenue": money(r_["Total revenue (total $)"]),
+                             "Δ vs Current": money(d_).replace("$-", "-$"),
+                             "Δ %": f"{100 * d_ / base['Total revenue (total $)']:+.2f}%",
+                             "Operating margin": pct(r_["Operating margin %"]),
+                             "Effective incentive": pct(r_["Effective incentive %"]),
+                             "Packages at minimum": f"{r_['Packages at minimum']:,.0f}"})
+            st.subheader("Scenarios compared")
+            st.dataframe(pd.DataFrame(comp).set_index("Scenario").style.apply(
+                lambda r: ["background-color:#fff3b0;font-weight:700" if r.name == S.view else "" for _ in r], axis=1),
+                width="stretch")
+            st.caption("Pick a row in **Viewing** at the top to see it in the full P&L below and on the other screens.")
+            st.subheader(f"Full P&L · Current vs {second}")
+        st.caption(f"Showing: **{scope}** · Δ = {second} minus Current"
+                   + ("" if second in cols else " · **Proposed is blank until you click 🔄 Rerate** (or ask the agent)"))
 
         def fmt(label, v):
             if label.startswith("Packages"): return f"{v:,.0f}"
@@ -439,14 +513,15 @@ with main:
             out.append({"Line": sec})
             for lab in labs:
                 row = {"Line": lab, **{k: fmt(lab, res[k][lab]) for k in cols}}
-                if "Proposed" not in cols:
-                    row["Proposed"] = ""
-                if "Proposed" in cols:
-                    d = res["Proposed"][lab] - res["Current"][lab]
-                    row["Δ proposed vs current"] = "" if abs(d) < 1e-9 else fmt_delta(lab, d)
+                if second not in cols:
+                    row[second] = ""
+                else:
+                    d = res[second][lab] - res["Current"][lab]
+                    row[f"Δ {second.lower()} vs current" if second == "Proposed" else "Δ vs current"] = \
+                        "" if abs(d) < 1e-9 else fmt_delta(lab, d)
                 out.append(row)
         table = pd.DataFrame(out).fillna("")
-        order = ["Line", "Current", "Proposed"] + [c for c in table.columns if c not in ("Line", "Current", "Proposed")]
+        order = ["Line", "Current", second] + [c for c in table.columns if c not in ("Line", "Current", second)]
         table = table[order]
         bold = {"Total revenue /pkg", "Total cost /pkg", "Operating margin %", "Total revenue (total $)",
                 "Total cost (total $)", "Operating profit (total $)"}
