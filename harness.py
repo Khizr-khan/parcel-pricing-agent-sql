@@ -417,6 +417,14 @@ def run_turn(user_msg, history, tools, brain, log=print):
         pre.append({"tool": "load_account", "args": {"account": named[0]}, "result": r, "budget_left": S.BUDGET})
         tools._turn_account = getattr(tools, "loaded", None)
         log(f"[harness] the message names {named[0]} -> opened it before asking the model")
+    # Proposed already has changes and the request is relative ("+2 points", "increase … by 1%") without saying
+    # what to build on -> the change tools refuse, so the agent must ask "on Current or on Proposed?"
+    tools.needs_base = bool(tools.account and not tools.seeded and not pre and tools.draft != tools.current
+                            and re.search(r"\b(increase|raise|reduce|decrease|lower|cut|add|more|less|compare)\b", user_msg, re.I)
+                            and not re.search(r"\b(current|proposed|proposal|scenario|on top|from scratch)\b", user_msg, re.I))
+    if tools.account and not tools.seeded and tools.draft != tools.current and re.search(r"\b(on|from|to) (the )?current\b", user_msg, re.I):
+        tools.reset_draft()                         # "… on Current": start again from Current, as the user said
+        log("[harness] the user said 'on Current' -> Proposed restarted from Current")
     request = user_msg
     if tools.account:                     # the app's open account, inside the request so the model can't miss it
         try:

@@ -227,6 +227,18 @@ t7 = T.Tools("ACME01", v1, copy.deepcopy(v1), meta)
 ans, steps = LG.run_turn("show the delta vs current", [], t7, Fake([]), lambda x: None)
 check("...but not for ordinary words ('delta') or the account already open", t7.account == "ACME01" and not steps)
 
+changed = copy.deepcopy(v1); changed["min_charge"][FHD] = 99.0                 # Proposed already has a change
+t8 = T.Tools("ACME01", v1, copy.deepcopy(changed), meta)
+ans, steps = LG.run_turn("Increase OB/3P discounts by 2 points", [], t8,
+                         Fake([[("change_discount", {"product": OB, "points": 2})]]), lambda x: None)
+check("Proposed has changes + '+2 points' without a base: the agent must ask 'on Current or on Proposed?'",
+      "On top of Current" in steps[0]["result"].get("error", "") and t8.draft == changed)
+t9 = T.Tools("ACME01", v1, copy.deepcopy(changed), meta)
+ans, steps = LG.run_turn("Increase OB/3P discounts by 2 points on Current", [], t9,
+                         Fake([[("change_discount", {"product": OB, "points": 2})]]), lambda x: None)
+check("...'on Current': Proposed restarts from Current, then the change applies",
+      t9.draft["min_charge"][FHD] == v1["min_charge"][FHD] and t9.draft != v1 and "error" not in steps[0]["result"])
+
 print("\n5. REQUESTS STAY UNDER GROQ'S SIZE LIMIT")
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 big = "x" * 9000

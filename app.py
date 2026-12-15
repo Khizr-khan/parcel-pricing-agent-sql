@@ -29,8 +29,8 @@ def recalc():
 
 def open_account(account_id, keep_rated=False, keep_scenarios=False):
     cur, meta = E.load_contract(account_id)
-    prop, pmeta = E.load_contract(account_id, kind="proposed")
-    S.account, S.meta, S.pmeta = account_id, meta, pmeta
+    prop = E.blank_contract(cur)                         # Proposed is a scratch pad: it always opens empty
+    S.account, S.meta, S.pmeta = account_id, meta, None
     S.saved_current, S.current = cur, copy.deepcopy(cur)
     S.saved_proposed, S.proposed = prop, copy.deepcopy(prop)
     S.rated, S.change_note = (S.rated if keep_rated else False), None
@@ -80,25 +80,23 @@ def filters(page_key):
 def status_strip():
     """Top of every screen: are there unsaved changes? The ONE place to save or discard them."""
     if not (cur_unsaved or prop_unsaved):
-        st.caption(f"Current v{S.meta['version']} · "
-                   + (f"Proposed v{S.pmeta['version']}" if S.pmeta else "Proposed: not saved yet") + " · all saved")
+        st.caption(f"Current v{S.meta['version']} · Proposed: empty · nothing to save")
         return
-    which = " and ".join(x for x, f in [("Current", cur_unsaved), ("Proposed", prop_unsaved)] if f)
+    nxt = S.meta["version"] + 1
     who = "The agent changed" if (S.change_note or "").startswith("agent") else "You changed"
-    st.warning(f"**{who} {which} — not saved yet.** Yellow cells = different from Current. Save as a new version, or discard.")
-    a, b, _ = st.columns([1, 1, 2])
-    if a.button("💾 Save", type="primary", width="stretch"):
-        note, done = S.change_note or "edited in app", []
-        if cur_unsaved:
-            E.save_contract(S.account, S.current, note, "app", "current")
-            S.saved_current, S.meta = copy.deepcopy(S.current), E.load_contract(S.account)[1]
-            accounts.clear()
-            done.append(f"Current v{S.meta['version']}")
-        if prop_unsaved:
-            E.save_contract(S.account, S.proposed, note, "app", "proposed")
-            S.saved_proposed, S.pmeta = copy.deepcopy(S.proposed), E.load_contract(S.account, kind="proposed")[1]
-            done.append(f"Proposed v{S.pmeta['version']}")
-        S.change_note, S.flash = None, "Saved " + " and ".join(done) + "."
+    if prop_unsaved:
+        st.warning(f"**{who} Proposed — not saved yet.** Yellow cells = different from Current. "
+                   f"**Save** makes Proposed the new Current (v{nxt}); **Discard** empties it."
+                   + (" Your direct edits to Current will be replaced." if cur_unsaved else ""))
+    else:
+        st.warning(f"**You changed Current — not saved yet.** Save it as Current v{nxt}, or discard.")
+    a, b, _ = st.columns([1.3, 1, 2])
+    if a.button(f"💾 Save as Current v{nxt}", type="primary", width="stretch"):
+        note = S.change_note or "edited in app"
+        E.save_contract(S.account, S.proposed if prop_unsaved else S.current, note, "app", "current")
+        accounts.clear()
+        open_account(S.account)                       # reload: Current = the new version, Proposed empty again
+        S.flash = f"Saved as Current v{nxt}. Proposed is empty again."
         st.rerun()
     if b.button("↩ Discard changes", width="stretch"):
         open_account(S.account, keep_rated=True, keep_scenarios=True)
@@ -158,8 +156,8 @@ def run_agent(msg):
         seeded = E.is_blank(S.proposed)                       # blank proposal -> the agent starts from a copy of Current
         base = copy.deepcopy(S.current if seeded else S.proposed)
         tools = Tools(S.account, S.current, base, S.meta, seeded=seeded)
-        tools.pmeta, tools.proposed = S.pmeta, copy.deepcopy(S.saved_proposed)
-        tools.unsaved_base = (not seeded) and S.proposed != S.saved_proposed   # earlier unsaved changes are kept
+        tools.pmeta, tools.proposed = None, copy.deepcopy(S.saved_proposed)
+        tools.unsaved_base = not seeded                      # Proposed already holds unsaved changes
     else:
         tools = Tools(None, None)
     try:
@@ -203,7 +201,7 @@ def chat_panel(where):
         if tools is not None:
             if tools.loaded:                               # the agent opened an account: switch the app to it
                 cur, prop = copy.deepcopy(tools.current), copy.deepcopy(tools.proposed)
-                S.account, S.meta, S.pmeta = tools.account, tools.meta, E.load_contract(tools.account, kind="proposed")[1]
+                S.account, S.meta, S.pmeta = tools.account, tools.meta, None
                 S.saved_current, S.current = cur, copy.deepcopy(cur)
                 S.saved_proposed, S.proposed = prop, copy.deepcopy(prop)
                 S.rated, S.change_note, S.ver = False, None, S.ver + 1
@@ -238,8 +236,7 @@ st.query_params["page"] = page
 
 if loaded:
     st.sidebar.caption(f"Current: **v{S.meta['version']}** · {S.meta['saved_at']:%Y-%m-%d %H:%M}  \n"
-                       + (f"Proposed: **v{S.pmeta['version']}** · {S.pmeta['saved_at']:%Y-%m-%d %H:%M}"
-                          if S.pmeta else "Proposed: not saved yet"))
+                       "Proposed: a scratch pad (not stored until you save it as Current)")
     st.sidebar.divider()
     if st.sidebar.button("🔄 Rerate (calculate P&L)", type="primary" if (stale or not S.rated) else "secondary",
                          width="stretch"):
@@ -249,17 +246,10 @@ if loaded:
     if stale:
         st.sidebar.warning("Inputs changed. Click Rerate.")
     st.sidebar.divider()
-    if st.sidebar.button("✅ Make Proposed the Current contract", disabled=prop_blank or prop_unsaved or cur_unsaved,
-                         width="stretch", help="Save your changes first. Current gets a new version; Proposed goes blank."):
-        v = E.save_contract(S.account, S.proposed, "accepted proposal", "app", "current")
-        E.save_contract(S.account, E.blank_contract(S.proposed), f"cleared after acceptance (current v{v})", "app", "proposed")
-        open_account(S.account)
-        accounts.clear()
-        S.flash = f"Proposed is now Current (v{v}). Proposed is blank again."
-        st.rerun()
-    with st.sidebar.expander("Saved versions"):
+    with st.sidebar.expander("Saved versions of Current"):
         for h in E.history(S.account):
-            st.write(f"{h['kind']} v{h['version']} · {h['created_at']:%Y-%m-%d %H:%M} · {h['created_by']} · {h['note']}")
+            if h["kind"] == "current":
+                st.write(f"v{h['version']} · {h['created_at']:%Y-%m-%d %H:%M} · {h['created_by']} · {h['note']}")
 st.sidebar.caption("FedEx Ground single-piece, 2026 public list rates and surcharges. "
                    "Accounts, shipments, contracts and costs are made up. Independent demo.")
 

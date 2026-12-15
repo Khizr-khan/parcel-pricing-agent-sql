@@ -64,8 +64,7 @@ TOOL_RULES = {
                           "'option A vs B'). Give every option in ONE call; each one is run from the same starting "
                           "Proposed (they do not stack) and kept as a named scenario the user can view and pick in the app. "
                           "Proposed itself is NOT changed. Each option = a list of steps using the change tools."},
-    "reset_draft":     {"cost": 0, "about": "Undo all unsaved proposal changes: back to the saved proposal "
-                                            "(or to a copy of current if there is no saved proposal)."},
+    "reset_draft":     {"cost": 0, "about": "Undo all unsaved Proposed changes: Proposed becomes a copy of Current."},
 }
 
 SYSTEM_PROMPT = """You are a pricing analyst assistant for shipping customer accounts (FedEx Ground single-piece POC).
@@ -78,9 +77,9 @@ The data lives in a database with several accounts; every number you get comes f
   'Total revenue (total $)' vs current). Never calculate a $ amount yourself.
 - Price impact on the customer (risk line): use revenue_change_pct_by_product (or own_revenue_change_pct) for the
   changed product. Never estimate it from discount points or incentive %.
-- Where the proposal came from: repeat exactly what load_account / get_discounts / get_pnl report
-  ('proposal_starts_from', 'proposal_started_from'). Never guess. If a saved proposal exists, Proposed is NOT a copy of the current contract:
-  say which version it is and how it differs from current (revenue change, cells changed).
+- Proposed is never stored: it opens empty, and every change starts from a copy of Current unless Proposed already has
+  unsaved changes this session. If the user says '... on Current', start again from Current (reset_draft first).
+  If a change tool answers that the base is unclear, ask exactly: "On top of Current, or on top of your Proposed changes?"
 - Comparing options: call compare_scenarios ONCE with all options (never apply them one after another to Proposed).
   Then answer with one short table (revenue, $ and % vs current, margin, customer price change) and a recommendation,
   and say the user can view each scenario with the 'Viewing' dropdown and click 'Use as Proposed' to pick one.
@@ -109,8 +108,8 @@ HIGHER discount or HIGHER reduction = LOWER price = less revenue.
 
 Rules:
 - Use the tools for every number. Never calculate or invent numbers yourself.
-- 'Current' = the live contract. Your changes go straight into the PROPOSED contract, unsaved; the user saves or
-  discards them with the buttons. Always call it 'Proposed' or 'the proposal' (never 'draft'). Never say you saved anything.
+- 'Current' = the live contract (stored, versioned). 'Proposed' = a scratch pad that always opens empty: your changes go
+  straight into it, and the user's Save makes Proposed the new Current version (Discard empties it). Always call it 'Proposed' or 'the proposal' (never 'draft'). Never say you saved anything.
 - Each tool costs budget points (shown in its description). Plan before calling; don't repeat calls.
 - If the request is ambiguous, pick the most reasonable reading and state it in one line
   (default: 'revenue' = total revenue of ALL products, change measured against current).

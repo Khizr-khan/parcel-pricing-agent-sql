@@ -179,25 +179,14 @@ class Tools:
         if not a:
             return {"error": f"no single account matches '{account}'.", "accounts": self.list_accounts()}
         contract, meta = E.load_contract(a["account_id"])
-        proposed, pmeta = E.load_contract(a["account_id"], kind="proposed")
+        proposed = E.blank_contract(contract)               # Proposed is a scratch pad: always starts empty
         self.account, self.current, self.meta, self.proposed = a["account_id"], contract, meta, proposed
-        self.seeded = E.is_blank(proposed)
-        self.draft, self.limits, self.scenarios = copy.deepcopy(contract if self.seeded else proposed), None, []
-        self.loaded, self.pmeta, self.unsaved_base = a["account_id"], pmeta, False
+        self.seeded = True
+        self.draft, self.limits, self.scenarios = copy.deepcopy(contract), None, []
+        self.loaded, self.pmeta, self.unsaved_base = a["account_id"], None, False
         p = E.pnl(self.account, contract)
-        if self.seeded:
-            proposal = {"status": "blank (no saved proposal)", "proposal_starts_from": "a copy of the current contract"}
-        else:
-            diff = self._diff_cells(contract, proposed)
-            pp = E.pnl(self.account, proposed)
-            rev_p = pp["Total revenue (total $)"]
-            proposal = {"status": f"saved proposal v{pmeta['version']}", "saved": f"{pmeta['saved_at']:%Y-%m-%d %H:%M}",
-                        "saved_by": pmeta["saved_by"], "note": pmeta["note"],
-                        "proposal_starts_from": f"saved proposal v{pmeta['version']} (NOT the current contract)",
-                        "proposal_total_revenue": round(rev_p, 2),
-                        "proposal_revenue_change_vs_current_pct": round(100 * (rev_p / p["Total revenue (total $)"] - 1), 2),
-                        "proposal_operating_margin_pct": round(pp["Operating margin %"], 2),
-                        "discount_cells_different_from_current": len(diff), "examples": diff[:8]}
+        proposal = {"status": "empty", "proposal_starts_from": "a copy of the current contract",
+                    "how_saving_works": "Proposed is not stored. The user's Save button makes it the new Current version."}
         return {"done": f"loaded {a['account_id']} ({a['name']}), contract version {meta['version']} "
                         f"saved {meta['saved_at']:%Y-%m-%d %H:%M} by {meta['saved_by']}",
                 "segment": a["segment"], "description": a["description"], "packages": p["Packages"],
@@ -208,9 +197,8 @@ class Tools:
 
     def _draft_source(self):
         if self.seeded:
-            return "a copy of the current contract (the proposal was blank)"
-        src = f"saved proposal v{self.pmeta['version']}" if getattr(self, "pmeta", None) else "the proposal"
-        return src + (" plus earlier unsaved changes" if getattr(self, "unsaved_base", False) else "")
+            return "empty (changes start from a copy of Current)"
+        return "has unsaved changes on top of Current"
 
     @staticmethod
     def _diff_cells(a, b, product=None):
@@ -593,9 +581,8 @@ class Tools:
 
     def reset_draft(self):
         self._need()
-        saved = getattr(self, "proposed", None)
-        self.draft = copy.deepcopy(self.current if self.seeded or saved is None or E.is_blank(saved) else saved)
-        return {"done": f"proposal reset to {self._draft_source()}"}
+        self.draft = copy.deepcopy(self.current)
+        return {"done": "Proposed reset: it is now a copy of Current (earlier Proposed changes are gone)"}
 
     # ---- scenarios: compare options side by side without stacking them ----
     def compare_scenarios(self, options):
@@ -646,6 +633,9 @@ class Tools:
     def call(self, name, args):
         if name not in S.TOOL_RULES:
             return {"error": f"unknown tool {name}"}
+        if getattr(self, "needs_base", False) and name in self.CHANGE_TOOLS + ("compare_scenarios",):
+            return {"error": "Proposed already has unsaved changes and the user did not say what to build on. Ask: "
+                             "'On top of Current, or on top of your Proposed changes?' and change nothing yet."}
         if getattr(self, "needs_number", False) and name in self.CHANGE_TOOLS + ("compare_scenarios",):  # set per request
             return {"error": "The user's request has no number (e.g. 'a bit'). Do not guess: ask the user how much "
                              "(e.g. +1% or +$5,000) and change nothing yet."}

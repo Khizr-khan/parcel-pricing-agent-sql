@@ -18,8 +18,10 @@ Files
   reference.py   independent plain-Python implementation of the pricing rules (used by e2e_test.py)
   test_suite.py  31 graded tests (python test_suite.py easy|medium|hard)
 
-Each account has a CURRENT contract (live) and a PROPOSED contract (what-if; 0 = default: 0% discount, 0% reduction,
-no minimum, dim divisor 139, fuel 25%). Both are versioned: every save creates a new version.
+Each account has a CURRENT contract (live, stored, versioned) and a PROPOSED contract: a scratch pad that is never stored
+and always opens empty (0 = default: 0% discount, 0% reduction, no minimum, dim divisor 139, fuel 25%).
+"Save as Current" makes Proposed the next Current version; Discard (or a browser refresh) empties it.
+The agent can compare options as scenarios (Viewing dropdown); "Use as Proposed" copies one into Proposed.
 
 ==================== THE AGENT: LANGGRAPH ====================
 harness.py runs the agent as a LangGraph graph. The LLM is called with ChatGroq (langchain-groq).

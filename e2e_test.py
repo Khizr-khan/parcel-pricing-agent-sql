@@ -468,6 +468,8 @@ def section_i():
     from langchain_core.messages import AIMessage
     script = {"Pull the data for Z Test Account": [("load_account", {"account": "ZTEST"})],
               "increase total revenue by 1% using OB/3P discounts": [("solve_discount_for_target", {"products": [OB], "target_change_pct": 1})],
+              "increase total revenue by 1% using OB/3P discounts, on top of my proposed changes":
+                  [("solve_discount_for_target", {"products": [OB], "target_change_pct": 1})],
               "compare three OB/3P options": [("compare_scenarios", {"options": [
                   {"name": "A: -2 pts all", "steps": [{"tool": "change_discount", "args": {"product": OB, "points": -2}}]},
                   {"name": "B: -4 pts 6-20 lb", "steps": [{"tool": "change_discount", "args": {"product": OB, "points": -4, "from_lb": 6, "to_lb": 20}}]},
@@ -519,37 +521,46 @@ def section_i():
         run("I7", "Copy current → proposed copies the product's discounts", lambda: (at.session_state["proposed"]["discounts"][OB] == at.session_state["current"]["discounts"][OB], ""))
         before = E.revenue("ZTEST", copy.deepcopy(at.session_state["proposed"]))
         send("increase total revenue by 1% using OB/3P discounts")
-        run("I8", "the agent's change goes straight into Proposed: unsaved, P&L recalculated",
-            lambda: (at.session_state["proposed"] != at.session_state["saved_proposed"] and at.session_state["pmeta"] is None
-                     and at.session_state["rated"] and "draft" not in at.session_state, ""))
+        run("I8", "Proposed already has changes and the request doesn't say what to build on: the agent asks, nothing changes",
+            lambda: (abs(E.revenue("ZTEST", copy.deepcopy(at.session_state["proposed"])) - before) < 0.01
+                     and "On top of Current" in str(at.session_state["chat"][-1]["steps"][0]["result"]), ""))
+        send("increase total revenue by 1% using OB/3P discounts, on top of my proposed changes")
+        run("I8a", "...'on top of my proposed changes': the change goes into Proposed, unsaved, P&L recalculated",
+            lambda: (at.session_state["proposed"] != at.session_state["saved_proposed"] and at.session_state["rated"], ""))
         row = pnl_row()
         cols = list(at.dataframe[0].value.columns)
-        run("I8b", "P&L shows Current | Proposed | Δ only, with the Save button on top",
-            lambda: (cols == ["Line", "Current", "Proposed", "Δ proposed vs current"] and any(x.label == "💾 Save" for x in at.button), str(cols)))
+        nxt = at.session_state["meta"]["version"] + 1
+        run("I8b", "P&L shows Current | Proposed | Δ only, with 'Save as Current v2' on top",
+            lambda: (cols == ["Line", "Current", "Proposed", "Δ proposed vs current"]
+                     and any(x.label == f"💾 Save as Current v{nxt}" for x in at.button), str(cols)))
         money = lambda t: float(t.strip("$").replace(",", ""))
         run("I8c", "the P&L Proposed column includes the agent's change (+1% of Current revenue, added to the proposal)",
             lambda: (abs(money(row["Proposed"]) - before - 0.01 * money(row["Current"])) < 0.02,
                      f"proposal {before:,.2f} + 1% of {row['Current']} = {row['Proposed']}"))
-        click("💾 Save")
-        run("I9", "Save stores Proposed as a new version", lambda: (E.load_contract("ZTEST", kind="proposed")[0] == at.session_state["proposed"]
-                                                                   and at.session_state["pmeta"]["version"] == 1, "proposed v1"))
+        prop = copy.deepcopy(at.session_state["proposed"])
+        click("Save as Current")
+        cur, m = E.load_contract("ZTEST")
+        run("I9", "Save makes Proposed the new Current version, and Proposed is empty again",
+            lambda: (cur == prop and m["version"] == nxt and E.is_blank(at.session_state["proposed"])
+                     and at.session_state["current"] == prop, f"current v{m['version']}"))
         run("I10", "...with the agent's request as the note", lambda: (E.history("ZTEST")[0]["note"].startswith("agent: increase total revenue"),
                                                                       E.history("ZTEST")[0]["note"]))
-        at.session_state["proposed"]["min_charge"][FHD] = 99.0; at.run(); click("Discard changes")
-        run("I10b", "Discard changes goes back to the last saved Proposed", lambda: (at.session_state["proposed"] == E.load_contract("ZTEST", kind="proposed")[0], ""))
-        prop = copy.deepcopy(at.session_state["proposed"])
-        click("Make Proposed the Current", True)
-        cur, m = E.load_contract("ZTEST")
-        run("I11", "Make proposed the current contract: new current version = the proposal; proposal blank again",
-            lambda: (cur == prop and E.is_blank(E.load_contract("ZTEST", kind="proposed")[0]), f"current v{m['version']}"))
-        at.session_state["current"]["min_charge"][FHD] = 11.11; at.run(); click("💾 Save")
+        send("increase total revenue by 1% using OB/3P discounts")
+        run("I10a", "with Proposed empty again, the same request works straight away (based on Current)",
+            lambda: (not E.is_blank(at.session_state["proposed"]) and at.session_state["proposed"] != at.session_state["current"], ""))
+        click("Discard changes")
+        run("I10b", "Discard empties Proposed", lambda: (E.is_blank(at.session_state["proposed"]), ""))
+        n_prop = len([h for h in E.history("ZTEST") if h["kind"] == "proposed"])
+        run("I11", "Proposed is never stored: no 'proposed' versions in the database, no 'Make … Current' button",
+            lambda: (n_prop == 0 and not any("Make Proposed" in x.label for x in at.sidebar.button), f"{n_prop} proposed versions"))
+        at.session_state["current"]["min_charge"][FHD] = 11.11; at.run(); click("Save as Current")
         run("I12", "editing Current and Save stores a new current version", lambda: (E.load_contract("ZTEST")[0]["min_charge"][FHD] == 11.11, ""))
         prop_before = copy.deepcopy(at.session_state["proposed"])
         send("compare three OB/3P options")
         names = [sc["name"] for sc in at.session_state["scenarios"]]
         run("I14", "comparing options keeps 3 scenarios and leaves Proposed unchanged (no yellow 'unsaved' box)",
             lambda: (names == ["A: -2 pts all", "B: -4 pts 6-20 lb", "C: -10 pts z7-8"] and at.session_state["proposed"] == prop_before
-                     and not any(x.label == "💾 Save" for x in at.button), str(names)))
+                     and not any(x.label.startswith("💾 Save") for x in at.button), str(names)))
         vb = [x for x in at.selectbox if "Viewing" in x.label]
         run("I15", "a 'Viewing' dropdown lists Proposed and the 3 scenarios", lambda: (len(vb) == 1 and list(vb[0].options) ==
                                                                                        ["Proposed"] + names, str(vb[0].options if vb else None)))
@@ -578,7 +589,7 @@ def section_i():
         click("Use as Proposed")
         run("I19", "'Use as Proposed' copies scenario B into Proposed (unsaved), Viewing goes back to Proposed",
             lambda: (at.session_state["proposed"] == at.session_state["scenarios"][1]["contract"] and at.session_state["view"] == "Proposed"
-                     and any(x.label == "💾 Save" for x in at.button), ""))
+                     and any(x.label.startswith("💾 Save") for x in at.button), ""))
         click("Clear scenarios")
         run("I20", "'Clear scenarios' removes the dropdown", lambda: (not at.session_state["scenarios"]
                                                                      and not any("Viewing" in x.label for x in at.selectbox), ""))
