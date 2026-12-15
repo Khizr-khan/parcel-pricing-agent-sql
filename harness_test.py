@@ -113,12 +113,24 @@ try:
     msg, used = b.ask([], H.build_menu())
     check("per-minute rate limit: waits, retries on the SAME model", msg.content == "ok" and b.model == S.MODEL,
           next(x[1] for x in seen if x[0] == "log"))
-    b, _ = brain_with(["Error code: 429 - Rate limit reached on tokens per day (TPD): Limit 200000"])
+    H.EXHAUSTED.clear()
+    b, _ = brain_with(["Error code: 429 - Rate limit reached for model openai/gpt-oss-120b on tokens per day (TPD): Limit 200000"])
+    msg, _ = b.ask([], None)
+    check("daily limit on the main model: switches to the next model in the chain, same request", msg.content == "ok"
+          and b.model == S.MODEL_CHAIN[1], b.model)
+    check("...and the next chat starts on that model right away (no wasted call)", H.Brain("x").model == S.MODEL_CHAIN[1])
+    b, _ = brain_with(["Error code: 404 - The model `qwen/qwen3.8-27b` does not exist"] )
+    b.model = S.MODEL_CHAIN[2]
+    msg, _ = b.ask([], None)
+    check("a model Groq no longer offers is skipped", msg.content == "ok" and b.model != S.MODEL_CHAIN[2], b.model)
+    H.EXHAUSTED.clear()
+    b, _ = brain_with(["tokens per day (TPD)"] * len(S.MODEL_CHAIN))
     try:
         b.ask([], None); ok = False
-    except H.DailyLimit:
-        ok = True
-    check("daily limit: stops with a clear DailyLimit message (no endless waiting)", ok)
+    except H.DailyLimit as e:
+        ok = "every model" in str(e)
+    check("every model's daily limit used up: one clear message", ok)
+    H.EXHAUSTED.clear()
     b, seen = brain_with(["Error code: 400 - tool call validation failed: parameters for tool get_pnl did not match"])
     msg, _ = b.ask([], H.build_menu())
     check("bad tool inputs: retried once with a correction note", msg.content == "ok" and [x for x in seen if x[0] == "invoke"][-1][1] == 1)

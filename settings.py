@@ -4,6 +4,10 @@ from pathlib import Path
 # ---- model (Groq, free tier) ----
 MODEL = "openai/gpt-oss-120b"
 FALLBACK_MODEL = "openai/gpt-oss-20b"
+# Groq's free daily limits are PER MODEL (about 100 requests/day each), so when one model's daily limit is used up the
+# agent moves to the next one. The first is the best; the others follow the rules less reliably.
+MODEL_CHAIN = [MODEL, FALLBACK_MODEL, "qwen/qwen3.8-27b"]
+EXHAUSTED_HOURS = 6        # don't retry a model whose daily limit was hit for this long (it resets gradually)
 TEMPERATURE = 0.2
 
 # ---- harness limits ----

@@ -86,12 +86,32 @@ def fit(messages, menu, limit, hard=False):
 
 
 # =============================== the LLM ===============================
+EXHAUSTED = {}      # model -> time its daily limit was hit (shared by every chat in this app process)
+
+
+def available_models():
+    """The model chain without the models whose daily limit was hit recently."""
+    now = time.time()
+    return [m for m in S.MODEL_CHAIN if now - EXHAUSTED.get(m, 0) > S.EXHAUSTED_HOURS * 3600]
+
+
 class Brain:
     """The LLM, via LangChain's ChatGroq. Only this class talks to Groq.
     ask(messages, menu, force_answer) -> (AIMessage, tokens used). Our retry rules wrap the call."""
 
     def __init__(self, api_key):
-        self.api_key, self.model, self.log = api_key, S.MODEL, print
+        models = available_models()
+        self.api_key, self.model, self.log = api_key, (models[0] if models else S.MODEL), print
+
+    def _next_model(self, why):
+        """Move to the next model in the chain. False if there is none left."""
+        EXHAUSTED[self.model] = time.time()
+        rest = available_models()
+        if not rest:
+            return False
+        self.log(f"[harness] {self.model}: {why} -> switching to {rest[0]}")
+        self.model = rest[0]
+        return True
 
     def _chat(self):
         from langchain_groq import ChatGroq
@@ -116,9 +136,15 @@ class Brain:
                         continue
                     raise RequestTooLarge("This request is too large for Groq's free tier. Start a new, shorter "
                                           "question (one task at a time) and try again.") from None
-                if "per day" in text or "tpd" in text or "rpd" in text:         # DAILY limit: waiting won't help
-                    raise DailyLimit("Groq daily token limit reached for this model. It resets gradually over 24 hours; "
-                                     "try again later.") from None
+                if "per day" in text or "tpd" in text or "rpd" in text:         # DAILY limit: next model in the chain
+                    if self._next_model("daily limit reached"):
+                        continue
+                    raise DailyLimit("Groq's daily limit is used up for every model the agent can use. It resets "
+                                     "gradually over 24 hours; try again later.") from None
+                if ("model" in text and ("not found" in text or "does not exist" in text or "decommissioned" in text)):
+                    if self._next_model("model not available"):                 # a model Groq no longer offers
+                        continue
+                    raise
                 if ("rate limit" in text or "429" in text) and waits_left > 0:  # per-minute limit: wait, same model
                     waits_left -= 1
                     m = re.search(r"try again in ([\d.]+)(ms|s)", text)
@@ -140,7 +166,8 @@ class Brain:
                 if "rate limit" in text or "429" in text:                       # still limited: give up, don't downgrade
                     raise
                 if not switched and self.model == S.MODEL:                      # one switch to the fallback model
-                    self.model, switched = S.FALLBACK_MODEL, True
+                    switched = True
+                    self.model = next((m for m in available_models() if m != S.MODEL), S.FALLBACK_MODEL)
                     continue
                 raise
 
@@ -382,4 +409,8 @@ def run_turn(user_msg, history, tools, brain, log=print):
              "fix_asked": False, "turn_start": copy.deepcopy(tools.draft), "best_ok": None, "answer": "", "next": ""}
     end = GRAPH.invoke(start, config={"configurable": {"tools": tools, "brain": brain, "log": log, "user_msg": user_msg},
                                       "recursion_limit": 4 * S.MAX_LLM_CALLS + 10})
-    return end["answer"] or "Stopped: step limit reached.", end["steps"]
+    answer = end["answer"] or "Stopped: step limit reached."
+    if brain.model in S.MODEL_CHAIN and brain.model != S.MODEL:   # be open: backup models follow the rules less reliably
+        answer += (f"\n\n_Answered by the backup model **{brain.model.split('/')[-1]}** (the main model's free daily "
+                   "limit is used up). Double-check the numbers in the P&L._")
+    return answer, end["steps"]
