@@ -383,6 +383,57 @@ def build_graph():
 GRAPH = build_graph()
 
 
+# =============================== session log (long memory) ===============================
+def _args(a):
+    """Tool inputs in a short readable form: product=OB/3P SP, points=-2, zones=7,8"""
+    return ", ".join(f"{k}={','.join(map(str, v)) if isinstance(v, list) else v}" for k, v in (a or {}).items()
+                     if v not in (None, [], {}, ""))[:120]
+
+
+def session_entry(user_msg, steps, tools, n):
+    """ONE factual line for the session log, built by code from what the tools actually did (no LLM, can't invent)."""
+    acts = []
+    for s in steps:
+        name, r = s["tool"], s["result"]
+        if isinstance(r, dict) and r.get("error"):
+            if "On top of Current" in r["error"] or "no number" in r["error"]:
+                acts.append("asked the user for details, no change")
+            continue
+        if name == "load_account":
+            acts.append(f"opened {getattr(tools, 'account', None) or s['args'].get('account')}")
+        elif name == "compare_scenarios":
+            acts.append(f"compared scenarios {' / '.join(x['scenario'] for x in r.get('scenarios', []))} "
+                        f"(most revenue: {r.get('most_revenue')}; Proposed unchanged)")
+        elif name == "reset_draft":
+            acts.append("reset Proposed to Current")
+        elif name == "set_limits":
+            acts.append(f"set limits ({_args(s['args'])})")
+        elif name in tools.CHANGE_TOOLS:
+            extra = (" -> NOT reachable, no change" if r.get("reachable") is False
+                     else f" -> {r['discount_change_points']:+g} pts" if isinstance(r.get("discount_change_points"), (int, float))
+                     else f" -> {r['cells_changed']} cells changed" if "cells_changed" in r else "")
+            acts.append(f"{name}({_args(s['args'])}){extra}")
+    acts = [a for i, a in enumerate(acts) if i == 0 or a != acts[i - 1]]
+    status = ""
+    if getattr(tools, "account", None) and tools.current is not None:
+        if tools.draft is not None and tools.draft != tools.current:
+            cur, new = E.revenue(tools.account, tools.current), E.revenue(tools.account, tools.draft)
+            status = f" | Proposed now {100 * (new / cur - 1):+.2f}% revenue vs Current"
+        else:
+            status = " | Proposed: no changes"
+    return (f"#{n} [{getattr(tools, 'account', None) or 'no account'}] \"{user_msg[:70]}\" -> "
+            + ("; ".join(acts) if acts else "answered a question, no change") + status)
+
+
+def log_message(session_log):
+    """The session log as one note for the model: newest lines kept if it gets long."""
+    lines = list(session_log or [])[-30:]
+    while lines and sum(len(x) for x in lines) > 2500:
+        lines.pop(0)
+    return SystemMessage("Session log (facts of what was done earlier in this session, oldest first. This is your "
+                         "reliable memory; the chat excerpt below may be cut):\n" + "\n".join(lines)) if lines else None
+
+
 def mentioned_accounts(text):
     """Accounts named in the message: by id (ACME01) or the first word of the name (Acme, Bolt).
     Names that are also common words (e.g. 'Delta') only count with the next word ('Delta Furniture')."""
@@ -395,7 +446,7 @@ def mentioned_accounts(text):
     return found
 
 
-def run_turn(user_msg, history, tools, brain, log=print):
+def run_turn(user_msg, history, tools, brain, log=print, session_log=None):
     """One chat message. Same inputs and outputs as the old harness: returns (answer, steps).
     The agent's changes stay in tools.draft."""
     log(f"[harness] new request: {user_msg!r} | budget {S.BUDGET}, max {S.MAX_LLM_CALLS} LLM calls (LangGraph)")
@@ -432,7 +483,8 @@ def run_turn(user_msg, history, tools, brain, log=print):
         except Exception:
             name = ""
         request = (f"[Open in the app: account {tools.account} {name} · Proposed = {tools._draft_source()}]\n{user_msg}")
-    start = {"messages": [SystemMessage(S.SYSTEM_PROMPT)] + past + [HumanMessage(request)],
+    memory = [m for m in [log_message(session_log)] if m]
+    start = {"messages": [SystemMessage(S.SYSTEM_PROMPT)] + memory + past + [HumanMessage(request)],
              "budget": S.BUDGET, "llm_calls": 0, "tokens": 0, "steps": [], "force_next": False, "forced": False,
              "fix_asked": False, "turn_start": copy.deepcopy(tools.draft), "best_ok": None, "answer": "", "next": ""}
     end = GRAPH.invoke(start, config={"configurable": {"tools": tools, "brain": brain, "log": log, "user_msg": user_msg},

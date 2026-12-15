@@ -17,7 +17,7 @@ st.set_page_config(page_title="Pricing Agent", layout="wide")
 S = st.session_state
 for k, v in {"account": None, "meta": None, "pmeta": None, "saved_current": None, "current": None,
              "saved_proposed": None, "proposed": None, "change_note": None,
-             "rated": False, "chat": [], "ver": 0, "scenarios": [], "view": "Proposed"}.items():
+             "rated": False, "chat": [], "ver": 0, "scenarios": [], "view": "Proposed", "session_log": []}.items():
     S.setdefault(k, v)
 
 
@@ -25,6 +25,11 @@ def recalc():
     """Freeze what the P&L shows (it only changes when this runs = 'Rerate')."""
     S.calc = {"current": copy.deepcopy(S.current),
               "proposed": copy.deepcopy(S.proposed) if S.rated else None}
+
+
+def note_event(text):
+    """A user action for the session log (the agent's long memory of this session)."""
+    S.session_log.append(f"#{len(S.session_log) + 1} [{S.account}] user {text}")
 
 
 def open_account(account_id, keep_rated=False, keep_scenarios=False):
@@ -94,11 +99,13 @@ def status_strip():
     if a.button(f"💾 Save as Current v{nxt}", type="primary", width="stretch"):
         note = S.change_note or "edited in app"
         E.save_contract(S.account, S.proposed if prop_unsaved else S.current, note, "app", "current")
+        note_event(f"saved {'Proposed' if prop_unsaved else 'Current edits'} as Current v{nxt} (note: {note[:60]})")
         accounts.clear()
         open_account(S.account)                       # reload: Current = the new version, Proposed empty again
         S.flash = f"Saved as Current v{nxt}. Proposed is empty again."
         st.rerun()
     if b.button("↩ Discard changes", width="stretch"):
+        note_event("discarded the unsaved changes (Proposed is empty again)")
         open_account(S.account, keep_rated=True, keep_scenarios=True)
         st.rerun()
 
@@ -129,8 +136,10 @@ def scenario_bar():
         S.view_reset, S.ver = True, S.ver + 1
         recalc()
         S.flash = f"Scenario {sc['name']} is now Proposed (not saved yet)."
+        note_event(f"picked scenario '{sc['name']}' as Proposed (not saved)")
         st.rerun()
     if c.button("🗑 Clear scenarios", width="stretch"):
+        note_event("cleared the scenarios")
         S.scenarios, S.view_reset = [], True
         st.rerun()
 
@@ -163,7 +172,8 @@ def run_agent(msg):
     try:
         hist = [{"role": m["role"], "content": m["content"]} for m in S.chat[:-1]]
         lines = []
-        answer, steps = H.run_turn(msg, hist, tools, H.Brain(key), log=lambda x: (print(x), lines.append(x)))
+        answer, steps = H.run_turn(msg, hist, tools, H.Brain(key), log=lambda x: (print(x), lines.append(x)),
+                                   session_log=S.session_log)
         H.save_log(lines + ["", "ANSWER:", answer])
     except (H.DailyLimit, H.RequestTooLarge) as e:              # a failed turn changes nothing
         return f"⏳ {e}", [], None
@@ -198,6 +208,11 @@ def chat_panel(where):
             with st.spinner("Working on it…"):
                 answer, steps, tools = run_agent(msg)
         S.pending = None
+        if tools is not None:                                # one factual line per turn, from what the tools did
+            try:
+                S.session_log.append(H.session_entry(msg, steps, tools, len(S.session_log) + 1))
+            except Exception:
+                pass
         if tools is not None:
             if tools.loaded:                               # the agent opened an account: switch the app to it
                 cur, prop = copy.deepcopy(tools.current), copy.deepcopy(tools.proposed)
@@ -250,6 +265,12 @@ if loaded:
         for h in E.history(S.account):
             if h["kind"] == "current":
                 st.write(f"v{h['version']} · {h['created_at']:%Y-%m-%d %H:%M} · {h['created_by']} · {h['note']}")
+if S.session_log:
+    with st.sidebar.expander(f"🧠 Session memory ({len(S.session_log)})"):
+        st.caption("What the agent remembers from this session (built from its actions, not written by the model). "
+                   "A browser refresh clears it.")
+        for line in S.session_log[-30:]:
+            st.caption(line)
 st.sidebar.caption("FedEx Ground single-piece, 2026 public list rates and surcharges. "
                    "Accounts, shipments, contracts and costs are made up. Independent demo.")
 
@@ -337,6 +358,7 @@ with main:
                 contract["min_charge"][prod] = float(minc)
                 S.ver += 1
                 S.change_note = "edited in app"
+                note_event(f"edited {kind.title()} {prod} discounts by hand (not saved)")
                 S.flash = f"{kind.title()} {prod} edits applied (not saved). Rerate to see them in the P&L."
                 st.rerun()
             if kind == "proposed" and b4.button("Copy current → proposed", key="copy_disc", width="stretch"):
@@ -437,6 +459,7 @@ with main:
             S.current["fuel_pct"], S.proposed["fuel_pct"] = float(fuel_c), float(fuel_p)
             S.ver += 1
             S.change_note = "edited in app"
+            note_event("edited surcharge reductions / dim divisor / fuel by hand (not saved)")
             S.flash = "Edits applied (not saved). Rerate to see them in the P&L."
             st.rerun()
         if b4.button("Copy current → proposed", width="stretch"):

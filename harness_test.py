@@ -239,6 +239,30 @@ ans, steps = LG.run_turn("Increase OB/3P discounts by 2 points on Current", [], 
 check("...'on Current': Proposed restarts from Current, then the change applies",
       t9.draft["min_charge"][FHD] == v1["min_charge"][FHD] and t9.draft != v1 and "error" not in steps[0]["result"])
 
+print("\n4b. SESSION LOG (LONG MEMORY)")
+t10 = T.Tools(None, None)
+ans, steps = LG.run_turn("Pull the data for Acme and raise revenue 1% with OB/3P", [], t10,
+                         Fake([[("solve_discount_for_target", {"products": [OB], "target_change_pct": 1})]]), lambda x: None)
+line = H.session_entry("Pull the data for Acme and raise revenue 1% with OB/3P", steps, t10, 1)
+check("a turn becomes one factual line: account, what changed, Proposed vs Current",
+      line.startswith("#1 [ACME01]") and "opened ACME01" in line and "solve_discount_for_target(products=OB/3P SP" in line
+      and "Proposed now +1.00% revenue vs Current" in line, line)
+t11 = T.Tools("ACME01", v1, copy.deepcopy(v1), meta)
+r = t11.call("compare_scenarios", {"options": [{"name": "A", "steps": [{"tool": "change_discount", "args": {"product": OB, "points": -2}}]},
+                                                {"name": "B", "steps": [{"tool": "change_discount", "args": {"product": OB, "points": -4}}]}]})
+line2 = H.session_entry("compare A and B", [{"tool": "compare_scenarios", "args": {}, "result": r}], t11, 2)
+check("...comparisons are logged with the winner, and Proposed unchanged", "compared scenarios A / B (most revenue: B" in line2
+      and "Proposed: no changes" in line2, line2)
+line3 = H.session_entry("increase revenue a bit", [{"tool": "solve_discount_for_target", "args": {},
+                        "result": {"error": "The user's request has no number"}}], t11, 3)
+check("...a question back to the user is logged as 'asked for details, no change'", "asked the user for details, no change" in line3)
+cap.clear()
+log = [line, line2, line3] + [f"#{i} filler line {'x' * 120}" for i in range(4, 60)]
+LG.run_turn("what did we do with Acme?", [], T.Tools("ACME01", v1, copy.deepcopy(v1), meta), Capture([]), lambda x: None, session_log=log)
+note = next((m.content for m in cap[-1] if m.type == "system" and m.content.startswith("Session log")), "")
+check("the log is sent to the model with every message, newest lines kept, capped in size",
+      note and "#59 filler" in note and len(note) < 2800, f"{len(note)} chars")
+
 print("\n5. REQUESTS STAY UNDER GROQ'S SIZE LIMIT")
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 big = "x" * 9000

@@ -550,6 +550,11 @@ def section_i():
             lambda: (not E.is_blank(at.session_state["proposed"]) and at.session_state["proposed"] != at.session_state["current"], ""))
         click("Discard changes")
         run("I10b", "Discard empties Proposed", lambda: (E.is_blank(at.session_state["proposed"]), ""))
+        mem = at.session_state["session_log"]
+        run("I10c", "the session memory recorded the agent's turns and the user's Save and Discard",
+            lambda: (any("solve_discount_for_target" in l for l in mem) and any("saved Proposed as Current v2" in l for l in mem)
+                     and any("discarded" in l for l in mem) and any("Session memory" in x.label for x in at.sidebar.expander),
+                     f"{len(mem)} lines"))
         n_prop = len([h for h in E.history("ZTEST") if h["kind"] == "proposed"])
         run("I11", "Proposed is never stored: no 'proposed' versions in the database, no 'Make … Current' button",
             lambda: (n_prop == 0 and not any("Make Proposed" in x.label for x in at.sidebar.button), f"{n_prop} proposed versions"))
