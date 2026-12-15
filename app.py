@@ -2,6 +2,7 @@
 Two contracts per account: CURRENT (live) and PROPOSED (what-if; 0 = default). Every number comes from SQL (engine.py).
 The agent chat is on every screen. The agent changes PROPOSED directly (unsaved); the user saves or discards."""
 import copy, os
+import numpy as np
 import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
@@ -141,7 +142,9 @@ def highlight_changes(new: pd.DataFrame, old: pd.DataFrame):
     def color(_):
         if not same_shape:
             return pd.DataFrame("background-color:#fff3b0", index=new.index, columns=new.columns)
-        return new.ne(old.values).replace({True: "background-color:#fff3b0;font-weight:700", False: ""})
+        changed = new.ne(old.values).to_numpy()                  # plain arrays: pandas' replace() on booleans can crash
+        return pd.DataFrame(np.where(changed, "background-color:#fff3b0;font-weight:700", ""),
+                            index=new.index, columns=new.columns)
     return new.style.apply(color, axis=None)
 
 
@@ -309,7 +312,13 @@ with main:
         st.header(f"Discounts · {name}")
         prod = st.selectbox("Product", E.PRODUCTS)
         st.caption("Values are discount % for each weight break (rows) and zone (columns).")
-        tab_cur, tab_prop = st.tabs(["Current", vlabel])
+        # a switch, not tabs: tabs jump back to the first one whenever their names change (e.g. picking a scenario)
+        if S.get("last_view") != S.view:                 # a new pick in Viewing: show it right away
+            S.disc_side, S.last_view = "compare", S.view
+        S.setdefault("disc_side", "compare")
+        side = st.segmented_control("Show", ["current", "compare"], key="disc_side", required=True,
+                                    format_func=lambda o: "Current" if o == "current" else vlabel,
+                                    label_visibility="collapsed")
         cfg = {"from_lb": st.column_config.NumberColumn("From lb", min_value=1, max_value=150, step=1),
                "to_lb": st.column_config.NumberColumn("To lb", min_value=1, max_value=150, step=1),
                **{f"z{z}": st.column_config.NumberColumn(f"Zone {z}", min_value=0, max_value=90, format="%.2f")
@@ -346,10 +355,10 @@ with main:
                 S.ver += 1
                 st.rerun()
 
-        with tab_cur:
+        if side == "current":
             st.caption("The live contract. Click **Apply edits**, then **💾 Save** at the top.")
             grid_editor("current")
-        with tab_prop:
+        else:
             if viewing_scenario:
                 st.caption(f"**{vlabel}** (read-only). **Yellow = different from Current.** "
                            "To edit it, click **✅ Use as Proposed** above.")

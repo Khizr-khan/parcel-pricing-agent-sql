@@ -512,7 +512,9 @@ def section_i():
         lst = E.pnl("ZTEST", E.blank_contract(E.load_contract("ZTEST")[0]))["Total revenue (total $)"]
         run("I5", "after Rerate, a blank proposal prices at list rates", lambda: (row["Proposed"] == f"${lst:,.2f}", f"{row['Proposed']} = list {lst:,.2f}"))
         at.sidebar.radio[0].set_value("Discounts").run()
-        run("I6", "Discounts screen has Current and Proposed tabs", lambda: ([t.label for t in at.tabs] == ["Current", "Proposed"], ""))
+        sw = at.segmented_control[0]
+        run("I6", "Discounts screen has a Current / Proposed switch", lambda: (list(sw.options) in (["current", "compare"], ["Current", "Proposed"])
+                                                                              and sw.value == "compare", f"{list(sw.options)} -> {sw.value}"))
         click("Copy current → proposed")
         run("I7", "Copy current → proposed copies the product's discounts", lambda: (at.session_state["proposed"]["discounts"][OB] == at.session_state["current"]["discounts"][OB], ""))
         before = E.revenue("ZTEST", copy.deepcopy(at.session_state["proposed"]))
@@ -564,8 +566,15 @@ def section_i():
         run("I17", "picking scenario B in Viewing: the full P&L shows Current vs Scenario B",
             lambda: (list(full.columns)[:3] == ["Line", "Current", "Scenario B: -4 pts 6-20 lb"] and got_b == f"${exp_b:,.2f}", got_b))
         at.sidebar.radio[0].set_value("Discounts").run()
-        run("I18", "...and the Discounts screen shows Scenario B in its second tab (same choice on every screen)",
-            lambda: ([t.label for t in at.tabs] == ["Current", "Scenario B: -4 pts 6-20 lb"], str([t.label for t in at.tabs])))
+        run("I18", "...and the Discounts screen opens on Scenario B (same choice on every screen)",
+            lambda: (at.segmented_control[0].value == "compare" and any("Scenario B" in str(c.value) for c in at.caption),
+                     at.segmented_control[0].value))
+        at.segmented_control[0].set_value("current").run()
+        [x for x in at.selectbox if "Viewing" in x.label][0].set_value("C: -10 pts z7-8").run()
+        run("I18b", "picking another scenario while on Current switches the screen to that scenario (no jump back)",
+            lambda: (at.segmented_control[0].value == "compare" and any("Scenario C" in str(c.value) for c in at.caption)
+                     and not at.exception, str(at.exception[0].value)[:80] if at.exception else ""))
+        [x for x in at.selectbox if "Viewing" in x.label][0].set_value("B: -4 pts 6-20 lb").run()
         click("Use as Proposed")
         run("I19", "'Use as Proposed' copies scenario B into Proposed (unsaved), Viewing goes back to Proposed",
             lambda: (at.session_state["proposed"] == at.session_state["scenarios"][1]["contract"] and at.session_state["view"] == "Proposed"
