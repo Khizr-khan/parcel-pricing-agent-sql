@@ -510,9 +510,9 @@ def section_i():
         run("I3", "all 4 screens open, each with the chat box", lambda: (ok, ""))
         row = pnl_row()
         run("I4", "P&L: Proposed is blank until Rerate", lambda: (row.get("Proposed") == "", str(row)))
-        click("Rerate", True); row = pnl_row()
-        lst = E.pnl("ZTEST", E.blank_contract(E.load_contract("ZTEST")[0]))["Total revenue (total $)"]
-        run("I5", "after Rerate, a blank proposal prices at list rates", lambda: (row["Proposed"] == f"${lst:,.2f}", f"{row['Proposed']} = list {lst:,.2f}"))
+        rr = [x for x in at.sidebar.button if "Rerate" in x.label][0]
+        run("I5", "Rerate is greyed out while Proposed is empty (an empty Proposed = list price, not a real option)",
+            lambda: (rr.disabled and "Nothing to rerate" in (rr.help or ""), ""))
         at.sidebar.radio[0].set_value("Discounts").run()
         sw = at.segmented_control[0]
         run("I6", "Discounts screen has a Current / Proposed switch", lambda: (list(sw.options) in (["current", "compare"], ["Current", "Proposed"])

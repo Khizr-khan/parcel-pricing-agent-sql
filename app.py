@@ -253,8 +253,11 @@ if loaded:
     st.sidebar.caption(f"Current: **v{S.meta['version']}** · {S.meta['saved_at']:%Y-%m-%d %H:%M}  \n"
                        "Proposed: a scratch pad (not stored until you save it as Current)")
     st.sidebar.divider()
-    if st.sidebar.button("🔄 Rerate (calculate P&L)", type="primary" if (stale or not S.rated) else "secondary",
-                         width="stretch"):
+    empty = E.is_blank(S.proposed)                    # an empty Proposed = list price: not an option anyone proposed
+    if st.sidebar.button("🔄 Rerate (calculate P&L)", type="primary" if (stale or not S.rated) and not empty else "secondary",
+                         width="stretch", disabled=empty,
+                         help="Nothing to rerate: Proposed is empty. Edit Proposed, ask the agent, or use a scenario."
+                         if empty else "Recalculate the Proposed column of the P&L after your own edits."):
         S.rated = True
         recalc()
         st.rerun()
