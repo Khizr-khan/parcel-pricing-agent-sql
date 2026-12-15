@@ -383,6 +383,18 @@ def build_graph():
 GRAPH = build_graph()
 
 
+def mentioned_accounts(text):
+    """Accounts named in the message: by id (ACME01) or the first word of the name (Acme, Bolt).
+    Names that are also common words (e.g. 'Delta') only count with the next word ('Delta Furniture')."""
+    found, t = [], text.lower()
+    for a in E.list_accounts():
+        words = a["name"].lower().split()
+        keys = [a["account_id"].lower()] + ([words[0]] if words and words[0] not in ("delta",) else []) + [" ".join(words[:2])]
+        if any(re.search(rf"\b{re.escape(k)}\b", t) for k in keys if len(k) > 3):
+            found.append(a["account_id"])
+    return found
+
+
 def run_turn(user_msg, history, tools, brain, log=print):
     """One chat message. Same inputs and outputs as the old harness: returns (answer, steps).
     The agent's changes stay in tools.draft."""
@@ -397,6 +409,14 @@ def run_turn(user_msg, history, tools, brain, log=print):
     tools.needs_number = bool(re.search(r"\b(increase|raise|grow|boost|reduce|decrease|lower|cut|improve)\b", user_msg, re.I)
                               and not re.search(r"\d|\b(one|two|three|four|five|six|seven|eight|nine|ten|half|double)\b",
                                                 user_msg, re.I))
+    # the message names one account that isn't open -> open it now, so every model starts on the right account
+    pre = []
+    named = mentioned_accounts(user_msg)
+    if len(named) == 1 and named[0] != tools.account:
+        r = tools.call("load_account", {"account": named[0]})
+        pre.append({"tool": "load_account", "args": {"account": named[0]}, "result": r, "budget_left": S.BUDGET})
+        tools._turn_account = getattr(tools, "loaded", None)
+        log(f"[harness] the message names {named[0]} -> opened it before asking the model")
     request = user_msg
     if tools.account:                     # the app's open account, inside the request so the model can't miss it
         try:
@@ -413,4 +433,4 @@ def run_turn(user_msg, history, tools, brain, log=print):
     if brain.model in S.MODEL_CHAIN and brain.model != S.MODEL:   # be open: backup models follow the rules less reliably
         answer += (f"\n\n_Answered by the backup model **{brain.model.split('/')[-1]}** (the main model's free daily "
                    "limit is used up). Double-check the numbers in the P&L._")
-    return answer, end["steps"]
+    return answer, pre + end["steps"]

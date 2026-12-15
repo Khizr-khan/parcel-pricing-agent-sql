@@ -219,6 +219,14 @@ ans, steps = LG.run_turn("Increase revenue a bit", [], T.Tools("ACME01", v1, cop
                                                                     "args": {"product": OB, "points": -2}}]}]})]]), lambda x: None)
 check("...and the no-number guard also refuses a comparison", "no number" in steps[0]["result"].get("error", ""))
 
+t6 = T.Tools(None, None)
+ans, steps = LG.run_turn("For Acme OB/3P, compare three options", [], t6, Fake([]), lambda x: None)
+check("a message naming an account opens it before the model runs (even a weak model can't miss it)",
+      t6.account == "ACME01" and steps[0]["tool"] == "load_account", steps[0]["tool"] if steps else "no steps")
+t7 = T.Tools("ACME01", v1, copy.deepcopy(v1), meta)
+ans, steps = LG.run_turn("show the delta vs current", [], t7, Fake([]), lambda x: None)
+check("...but not for ordinary words ('delta') or the account already open", t7.account == "ACME01" and not steps)
+
 print("\n5. REQUESTS STAY UNDER GROQ'S SIZE LIMIT")
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 big = "x" * 9000
