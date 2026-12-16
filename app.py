@@ -177,8 +177,11 @@ def run_agent(msg):
         H.save_log(lines + ["", "ANSWER:", answer])
     except (H.DailyLimit, H.RequestTooLarge) as e:              # a failed turn changes nothing
         return f"⏳ {e}", [], None
-    except Exception as e:
-        return f"Error: {e}", [], None
+    except Exception as e:                                       # a readable message, never raw error text
+        print(f"[agent error] {e}")
+        short = str(e).split(" - {")[0][:80]
+        return ("⚠️ The AI model couldn't finish this request. Nothing was changed. Please try again, or rephrase it "
+                f"as a simpler question. _(Details: {short})_"), [], None
     return answer, steps, tools
 
 

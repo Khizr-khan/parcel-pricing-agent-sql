@@ -152,6 +152,11 @@ class Brain:
                     self.log(f"[harness] Groq rate limit -> waiting {min(wait + 1, 60):.0f}s, same model")
                     time.sleep(min(wait + 1, 60))
                     continue
+                if not force_answer and ("tool_use_failed" in text or "tool call validation failed" in text):
+                    rescued = rescue_tool_call(str(e))                            # Groq rejected a tool call it could
+                    if rescued is not None:                                       # have run (e.g. 'tool.get_stats'):
+                        self.log(f"[harness] repaired a rejected tool call -> {rescued.tool_calls[0]['name']}")
+                        return rescued, 0                                         # repair it instead of failing
                 if force_answer and "tool choice is none" in text and retries_left > 0:   # model ignored "no tools"
                     retries_left -= 1
                     messages = messages + [SystemMessage("No more tools. Write your final answer now, "
@@ -163,6 +168,13 @@ class Brain:
                     messages = messages + [SystemMessage("Your last tool call had invalid inputs. Leave out optional "
                                                          f"inputs you don't need; don't send null. Error: {str(e)[:300]}")]
                     continue
+                if force_answer and ("tool choice is none" in text or "tool_use_failed" in text):
+                    return AIMessage(content=""), 0                               # no text answer: the caller writes one
+                if "tool_use_failed" in text and retries_left > 0:                # any other rejected tool call: retry once
+                    retries_left -= 1
+                    messages = messages + [SystemMessage("Your last tool call was rejected. Use the exact tool names from "
+                                                         "the menu (e.g. get_stats, no prefixes) and valid inputs.")]
+                    continue
                 if "rate limit" in text or "429" in text:                       # still limited: give up, don't downgrade
                     raise
                 if not switched and self.model == S.MODEL:                      # one switch to the fallback model
@@ -172,11 +184,40 @@ class Brain:
                 raise
 
 
+def clean_tool_name(name):
+    """Small models sometimes write 'tool.get_stats' or 'functions.get_stats': keep only the tool's real name."""
+    name = str(name or "")
+    for prefix in ("functions.", "function.", "tools.", "tool."):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+    return name
+
+
+def rescue_tool_call(error_text):
+    """Groq puts a rejected tool call in 'failed_generation'. If it names a real tool, turn it back into a call."""
+    m = re.search(r"'failed_generation': '(.*)'\s*}\s*}\s*$", error_text, re.S) or \
+        re.search(r'"failed_generation":\s*"(.*)"\s*}\s*}\s*$', error_text, re.S)
+    if not m:
+        return None
+    try:
+        raw = m.group(1).encode().decode("unicode_escape")
+        call = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+    except (ValueError, json.JSONDecodeError):
+        return None
+    name, args = clean_tool_name(call.get("name")), call.get("arguments") or call.get("parameters") or {}
+    if name not in S.TOOL_RULES or not isinstance(args, dict):
+        return None
+    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"rescued_{int(time.time() * 1000)}"}])
+
+
 def as_ai_message(msg):
-    """Tool calls whose inputs were broken JSON arrive as 'invalid_tool_calls'. Keep them (inputs = {}),
-    so the tool refuses them and the model sees why, instead of silently dropping them."""
-    bad = [{"name": c.get("name"), "args": {}, "id": c.get("id")} for c in (msg.invalid_tool_calls or [])]
-    return AIMessage(content=msg.content or "", tool_calls=list(msg.tool_calls or []) + bad) if bad else msg
+    """Clean up a reply: tool names without prefixes, and tool calls with broken JSON kept with inputs = {}
+    (so the tool refuses them and the model sees why, instead of silently dropping them)."""
+    good = [{**c, "name": clean_tool_name(c.get("name"))} for c in (msg.tool_calls or [])]
+    bad = [{"name": clean_tool_name(c.get("name")), "args": {}, "id": c.get("id")} for c in (msg.invalid_tool_calls or [])]
+    if not bad and all(g["name"] == c.get("name") for g, c in zip(good, msg.tool_calls or [])):
+        return msg
+    return AIMessage(content=msg.content or "", tool_calls=good + bad)
 
 
 # =============================== helpers used by the nodes ===============================
@@ -322,10 +363,14 @@ def check_answer_node(state, config):
         answer = note + answer
     if not answer:                                              # empty answer: ask once more, else write one ourselves
         log("[harness] empty answer -> asking again")
-        retry, used = brain.ask(state["messages"] + [SystemMessage("Your answer was empty. Write the final answer now in text.")],
-                                None, force_answer=True)
-        tokens += used
-        answer = (as_ai_message(retry).content or "").strip() or fallback_answer(tools)
+        try:
+            retry, used = brain.ask(state["messages"] + [SystemMessage("Your answer was empty. Write the final answer now in text.")],
+                                    None, force_answer=True)
+            tokens += used
+            answer = (as_ai_message(retry).content or "").strip() or fallback_answer(tools)
+        except Exception as e:                                  # never end a turn on a raw error
+            log(f"[harness] retry for an empty answer failed ({str(e)[:80]}) -> harness writes the summary")
+            answer = fallback_answer(tools)
     log(f"[brain] final answer ({brain.model}, {tokens} tokens, {len(state['steps'])} tool calls)")
     return {"next": "end", "answer": answer, "tokens": tokens}
 

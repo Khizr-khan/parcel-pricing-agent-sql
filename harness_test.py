@@ -263,6 +263,32 @@ note = next((m.content for m in cap[-1] if m.type == "system" and m.content.star
 check("the log is sent to the model with every message, newest lines kept, capped in size",
       note and "#59 filler" in note and len(note) < 2800, f"{len(note)} chars")
 
+print("\n4c. SMALL-MODEL MISTAKES ARE REPAIRED")
+rej = ("Error code: 400 - {'error': {'message': 'Tool choice is none, but model called a tool', 'type': 'invalid_request_error', "
+       "'code': 'tool_use_failed', 'failed_generation': '{\"name\": \"tool.get_stats\", \"arguments\": {\"group_by\": \"zone\"}}'}}")
+b6, _ = brain_with([rej])
+msg, _ = b6.ask([], H.build_menu())
+check("a tool call Groq rejected ('tool.get_stats') is repaired into a real call", msg.tool_calls and
+      msg.tool_calls[0]["name"] == "get_stats" and msg.tool_calls[0]["args"] == {"group_by": "zone"}, str(msg.tool_calls))
+b7, _ = brain_with([rej, rej, rej])
+msg, _ = b7.ask([], None, force_answer=True)
+check("...when no tools are allowed, the same error gives an empty answer (the harness then writes one), not a crash",
+      msg.content == "" and not msg.tool_calls)
+fixed = LG.as_ai_message(AIMessage(content="", tool_calls=[{"name": "functions.get_pnl", "args": {}, "id": "a"}]))
+check("...prefixed tool names ('functions.get_pnl') are cleaned", fixed.tool_calls[0]["name"] == "get_pnl")
+
+
+class Stubborn(Fake):
+    """Answers with empty text, then fails on the retry."""
+    def ask(self, msgs, menu, force_answer=False):
+        if force_answer:
+            raise Exception("Error code: 400 - something odd")
+        return AIMessage(content=""), 1
+
+
+ans, steps = LG.run_turn("hello", [], T.Tools("ACME01", v1, copy.deepcopy(v1), meta), Stubborn([]), lambda x: None)
+check("an empty answer whose retry fails still ends with a readable answer", bool(ans.strip()) and "Error code" not in ans, ans[:60])
+
 print("\n5. REQUESTS STAY UNDER GROQ'S SIZE LIMIT")
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 big = "x" * 9000
