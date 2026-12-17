@@ -247,6 +247,24 @@ check("...and if the model opens it again anyway, the earlier result comes back 
 check("the trace counts SQL table reads as one line ('table reads'), next to the SQL functions",
       t9.trace[2]["sql"].get("table reads", 0) > 0 and "pnl()" in t9.trace[2]["sql"], str(t9.trace[2]["sql"]))
 
+t10 = T.Tools("ACME01", v1, copy.deepcopy(v1), meta, seeded=True)
+b10 = Seen([[("get_pnl", {})]])
+b10.sent = None
+ans, steps = LG.run_turn("Why is Bolt at break-even?", [], t10, b10, lambda x: None)
+check("Acme open + a question about Bolt: no answer and no model call; the user is told the active account",
+      t10.account == "ACME01" and not steps and b10.sent is None and "active account is **ACME01" in ans and "open BOLT02" in ans, ans[:70])
+t11 = T.Tools("ACME01", v1, copy.deepcopy(v1), meta, seeded=True)
+ans, steps = LG.run_turn("open Bolt", [], t11, Fake([]), lambda x: None)
+check("...'open Bolt' switches (the user asked for it)", t11.account == "BOLT02" and steps[0]["tool"] == "load_account")
+t12 = T.Tools("ACME01", v1, copy.deepcopy(v1), meta, seeded=True)
+ans, steps = LG.run_turn("what is the margin of bolt01?", [], t12, Fake([[("load_account", {"account": "bolt01"})]]), lambda x: None)
+check("...a typo the code can't match ('bolt01'): the model can't switch on its own either",
+      t12.account == "ACME01" and "active account is ACME01" in steps[0]["result"]["error"], steps[0]["result"].get("error", "")[:60])
+t13 = T.Tools(None, None)
+r = t13.call("load_account", {"account": "bolt01"})
+check("...with no account open, a typo gets 'Did you mean BOLT02?' (the agent asks instead of guessing)",
+      "Did you mean BOLT02" in r.get("error", ""), r.get("error", "")[:80])
+
 real_list = LG.E.list_accounts                                               # a NEW account, added only in the data
 LG.E.list_accounts = lambda: real_list() + [{"account_id": "FROS06", "name": "Frost Logistics"},
                                             {"account_id": "PRIM07", "name": "Prime Retail"},

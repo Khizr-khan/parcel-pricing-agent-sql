@@ -75,6 +75,18 @@ def find_account(text):
     return part[0] if len(part) == 1 else None
 
 
+def closest_account(text):
+    """The account whose ID or name is closest to a mistyped one ('bolt01' -> BOLT02), or None."""
+    import difflib
+    t, best = str(text).strip().lower(), (0.0, None)
+    for a in list_accounts():
+        for key in (a["account_id"].lower(), a["name"].lower(), a["name"].lower().split()[0]):
+            r = difflib.SequenceMatcher(None, t, key).ratio()
+            if r > best[0]:
+                best = (r, a)
+    return best[1] if best[0] >= 0.6 else None
+
+
 def blank_contract(like):
     """An empty proposal: same weight breaks as `like`, every value 0 (= the defaults: 0% discount, 0% reduction,
     no minimum, dim divisor 139, fuel 25%)."""

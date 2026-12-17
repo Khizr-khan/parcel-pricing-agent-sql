@@ -177,7 +177,10 @@ class Tools:
     def load_account(self, account):
         a = E.find_account(account)
         if not a:
-            return {"error": f"no single account matches '{account}'.", "accounts": self.list_accounts()}
+            close = E.closest_account(account)
+            return {"error": f"no single account matches '{account}'." + (
+                        f" Did you mean {close['account_id']} ({close['name']})? Ask the user to confirm; don't guess."
+                        if close else " Ask the user which account."), "accounts": self.list_accounts()}
         contract, meta = E.load_contract(a["account_id"])
         proposed = E.blank_contract(contract)               # Proposed is a scratch pad: always starts empty
         self.account, self.current, self.meta, self.proposed = a["account_id"], contract, meta, proposed
@@ -639,6 +642,13 @@ class Tools:
         if getattr(self, "needs_number", False) and name in self.CHANGE_TOOLS + ("compare_scenarios",):  # set per request
             return {"error": "The user's request has no number (e.g. 'a bit'). Do not guess: ask the user how much "
                              "(e.g. +1% or +$5,000) and change nothing yet."}
+        if name == "load_account" and getattr(self, "lock_account", None):       # set per request, see harness.run_turn
+            hit = E.find_account((args or {}).get("account", ""))
+            if not hit or hit["account_id"] != self.lock_account:
+                other = f"{hit['account_id']} ({hit['name']})" if hit else f"'{(args or {}).get('account', '')}'"
+                return {"error": f"The active account is {self.lock_account} and the user did not ask to switch. Do not "
+                                 f"switch and do not answer about {other}. Tell the user the active account is "
+                                 f"{self.lock_account} and that they can say 'open <account>' to switch."}
         try:
             return getattr(self, name)(**args)
         except Exception as e:                       # tool errors go back to the model, not crash the app

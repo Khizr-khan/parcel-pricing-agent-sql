@@ -551,6 +551,24 @@ def run_turn(user_msg, history, tools, brain, log=print, session_log=None, on_ev
     # the message names one account that isn't open -> open it now, so every model starts on the right account
     pre = []
     named = mentioned_accounts(user_msg)
+    switch = bool(re.search(r"\b(open|load|switch|pull|change to|go to|move to)\b", user_msg, re.I))
+    other = [a for a in named if a != tools.account]
+    if tools.account and other and not switch:
+        # an account is open and the message is about ANOTHER one: no answer, no model call. The user decides.
+        acc = E.find_account(tools.account) or {"name": ""}
+        oth = E.find_account(other[0]) or {"name": ""}
+        unsaved = bool(not tools.seeded and tools.draft != tools.current)
+        answer = (f"The active account is **{tools.account} · {acc['name']}**, but your question is about "
+                  f"**{other[0]} · {oth['name']}**. I didn't answer, so the numbers can't get mixed up.\n\n"
+                  f"To switch, say **“open {other[0]}”** and ask again." +
+                  (f" Note: {tools.account} has unsaved Proposed changes; switching discards them, so save them "
+                   "first if you want to keep them." if unsaved else "") +
+                  (" (The agent works on one account at a time.)" if len(named) > 1 else ""))
+        log(f"[harness] {tools.account} is open but the message is about {other[0]} -> no answer, asked the user")
+        emit("guard", text=f"{tools.account} is open but the message names {other[0]}: no model call, the user is asked")
+        emit("answer", text=answer, model="(no model call)", tokens=0, llm_calls=0, tool_calls=0)
+        return answer, []
+    tools.lock_account = tools.account if tools.account and not switch else None   # the model can't switch on its own
     if len(named) == 1 and named[0] != tools.account:
         mark = len(E.SQL_LOG)
         r = tools.call("load_account", {"account": named[0]})
