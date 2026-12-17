@@ -79,8 +79,7 @@ def dot(trace, running):
     detail = {
         "llm": f"{model} · {n['llm']} call{'s' * (n['llm'] != 1)}" if n["llm"] else "",
         "tools": " · ".join(f"{k} ×{v}" for k, v in names.items())[:60],
-        "sql": " · ".join([f"{k} ×{v}" for k, v in sql.items() if k.endswith("()")] +
-                          ([f"{t} table reads"] if (t := sum(v for k, v in sql.items() if not k.endswith("()"))) else []))[:70],
+        "sql": sql_text(sql)[:70],
         "db": f"{n['db']} queries" if n["db"] else "",
     }
     lines = ['digraph G {', 'rankdir=TB; bgcolor="transparent"; nodesep=0.5; ranksep=0.35;',
@@ -98,7 +97,7 @@ def dot(trace, running):
     tc = [c for e in llm for c in e["tool_calls"]]
     edges = [("prompt", "guards", ""), ("guards", "llm", "rules + request + tool menu"),
              ("llm", "tools", (f"asks {tc[-1]['tool']}" if tc else "asks a tool") + "\\n⇅ result (JSON) back"),
-             ("tools", "sql", ""), ("sql", "db", ""),
+             ("tools", "sql", "query ⇅ rows"), ("sql", "db", "query ⇅ rows"),
              ("llm", "check", "writes the answer"), ("check", "answer", "")]
     used = {("prompt", "guards"): min(n["prompt"], 1), ("guards", "llm"): min(n["llm"], 1), ("llm", "tools"): len(tc),
             ("tools", "sql"): n["sql"], ("sql", "db"): n["db"],
@@ -107,12 +106,18 @@ def dot(trace, running):
         on = used[(a, b)] > 0
         style = f'color="#534AB7" penwidth=1.6' if on else 'color="#D3D1C7" style=dashed'
         times = f" (×{used[(a, b)]})" if on and used[(a, b)] > 1 else ""
-        extra = ' dir=both' if (a, b) == ("llm", "tools") and on else ""
+        extra = ' dir=both' if (a, b) in (("llm", "tools"), ("tools", "sql"), ("sql", "db")) and on else ""
         text = label.replace("\\n", f"{times}\\n", 1) if "\\n" in label else label + times
         lines.append(f'{a} -> {b} [label="{esc(text)}" {style}{extra}];')
     lines.append('{rank=same; tools; check;}')
     lines.append("}")
     return "\n".join(lines)
+
+
+def sql_text(sql):
+    """{'pnl()': 1, 'table reads': 6} -> 'pnl() ×1 · 6 table reads'."""
+    return " · ".join([f"{k} ×{v}" for k, v in sql.items() if k.endswith("()")] +
+                      [f"{v} table reads" for k, v in sql.items() if not k.endswith("()")])
 
 
 def esc(text):
@@ -143,7 +148,7 @@ def timeline(trace):
                 st.markdown(head + " — writes the answer")
         elif k == "tool":
             who = "the code (before the model)" if e.get("by") == "code" else "tools.py"
-            sql = ", ".join(f"{q} ×{n}" for q, n in (e.get("sql") or {}).items()) or "none"
+            sql = sql_text(e.get("sql") or {}) or "none (answered from memory, no database call)"
             err = isinstance(e.get("result"), dict) and "error" in e["result"]
             st.markdown(f"**{i}. 🔧 Tool run** by {who}: `{e['tool']}` {'— ❌ refused' if err else ''}  \n"
                         f"SQL run: {sql}" + (f" · budget left {e['budget_left']}/20" if "budget_left" in e else ""))

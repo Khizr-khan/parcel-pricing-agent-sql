@@ -258,6 +258,7 @@ def sql_summary(entries):
     """['pnl()', 'pnl()', 'table accounts'] -> {'pnl()': 2, 'table accounts': 1}: what the database really ran."""
     out = {}
     for e in entries:
+        e = "table reads" if e.startswith("table") else e          # plain table reads: one count, not one line each
         out[e] = out.get(e, 0) + 1
     return out
 
@@ -323,6 +324,16 @@ def tools_node(state, config):
             steps.append({"tool": name, "args": args, "result": result, "budget_left": budget})
             out.append(ToolMessage(json.dumps(result), tool_call_id=tc["id"]))
             continue
+        # rule 1b: opening the account that is already open -> the earlier result again, free (no reload, no SQL)
+        if name == "load_account" and getattr(tools, "load_result", None) and tools.account:
+            hit = E.find_account(args.get("account", ""))
+            if hit and hit["account_id"] == tools.account:
+                result = {**tools.load_result, "done": f"{tools.account} is already open (nothing reloaded). "
+                                                       + tools.load_result.get("done", "")}
+                log("[harness] account already open -> earlier result returned (no budget used)")
+                steps.append({"tool": name, "args": args, "result": result, "budget_left": budget, "sql": {}})
+                out.append(ToolMessage(json.dumps(result), tool_call_id=tc["id"]))
+                continue
         # rule 2: each tool costs points; not enough points -> refused
         draft_before = copy.deepcopy(tools.draft)
         cost, sql = S.TOOL_RULES.get(name, {}).get("cost", 0), {}
@@ -333,6 +344,8 @@ def tools_node(state, config):
             mark = len(E.SQL_LOG)
             result = tools.call(name, args)                     # unknown tools / bad inputs come back as {"error": ...}
             sql = sql_summary(E.SQL_LOG[mark:])                 # what the database really ran for this tool
+            if name == "load_account" and "error" not in result:
+                tools.load_result = result
         log(f"[tool]  {short(result)} | budget left {budget}")
         steps.append({"tool": name, "args": args, "result": result, "budget_left": budget, "draft_before": draft_before,
                       "sql": sql})
@@ -542,6 +555,7 @@ def run_turn(user_msg, history, tools, brain, log=print, session_log=None, on_ev
         mark = len(E.SQL_LOG)
         r = tools.call("load_account", {"account": named[0]})
         sql = sql_summary(E.SQL_LOG[mark:])
+        tools.load_result = r if "error" not in r else None
         pre.append({"tool": "load_account", "args": {"account": named[0]}, "result": r, "budget_left": S.BUDGET, "sql": sql})
         tools._turn_account = getattr(tools, "loaded", None)
         log(f"[harness] the message names {named[0]} -> opened it before asking the model")
@@ -568,11 +582,16 @@ def run_turn(user_msg, history, tools, brain, log=print, session_log=None, on_ev
             name = ""
         request = (f"[Open in the app: account {tools.account} {name} · Proposed = {tools._draft_source()}]\n{user_msg}")
     memory = [m for m in [log_message(session_log)] if m]
-    start = {"messages": [SystemMessage(S.SYSTEM_PROMPT)] + memory + past + [HumanMessage(request)],
+    opened = []                           # the code already opened the account: show the model that call and its result
+    if pre and "error" not in pre[0]["result"]:
+        opened = [AIMessage(content="", tool_calls=[{"name": "load_account", "args": pre[0]["args"], "id": "opened_by_code"}]),
+                  ToolMessage(json.dumps(pre[0]["result"], default=str), tool_call_id="opened_by_code")]
+    start = {"messages": [SystemMessage(S.SYSTEM_PROMPT)] + memory + past + [HumanMessage(request)] + opened,
              "budget": S.BUDGET, "llm_calls": 0, "tokens": 0, "steps": [], "force_next": False, "forced": False,
              "fix_asked": False, "turn_start": copy.deepcopy(tools.draft), "best_ok": None, "answer": "", "next": ""}
     emit("context", text=f"{len(start['messages'])} messages: rules, " + ("session memory, " if memory else "")
-         + ("earlier chat, " if past else "") + "your request" + (f" (open account {tools.account})" if tools.account else ""),
+         + ("earlier chat, " if past else "") + "your request" + (f" (open account {tools.account})" if tools.account else "")
+         + (" and the account data the code already loaded" if opened else ""),
          tools=len(build_menu()))
     config = {"configurable": {"tools": tools, "brain": brain, "log": log, "user_msg": user_msg},
               "recursion_limit": 4 * S.MAX_LLM_CALLS + 10}

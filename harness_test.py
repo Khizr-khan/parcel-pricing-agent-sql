@@ -227,6 +227,26 @@ t7 = T.Tools("ACME01", v1, copy.deepcopy(v1), meta)
 ans, steps = LG.run_turn("show the delta vs current", [], t7, Fake([]), lambda x: None)
 check("...but not for ordinary words ('delta') or the account already open", t7.account == "ACME01" and not steps)
 
+class Seen(Fake):
+    """Records what the model was sent."""
+    def ask(self, msgs, menu, force_answer=False):
+        self.sent = msgs
+        return super().ask(msgs, menu, force_answer)
+
+
+t9 = T.Tools(None, None)
+b9 = Seen([[("load_account", {"account": "Acme"})]])
+mark = len(E.SQL_LOG)
+ans, steps = LG.run_turn("Pull the data for Acme and show me total revenue", [], t9, b9, lambda x: None)
+sent = [m for m in b9.sent if m.type == "tool" and m.tool_call_id == "opened_by_code"]
+check("the account the code opened is shown to the model as a load_account result (so it needn't ask again)",
+      len(sent) == 1 and "398498.23" in sent[0].content)
+check("...and if the model opens it again anyway, the earlier result comes back free: no reload, no SQL, no budget",
+      steps[1]["tool"] == "load_account" and "already open" in steps[1]["result"]["done"] and steps[1]["sql"] == {}
+      and steps[1]["budget_left"] == S.BUDGET and [e["kind"] for e in t9.trace].count("tool") == 2, str(steps[1]["result"]["done"])[:60])
+check("the trace counts SQL table reads as one line ('table reads'), next to the SQL functions",
+      t9.trace[2]["sql"].get("table reads", 0) > 0 and "pnl()" in t9.trace[2]["sql"], str(t9.trace[2]["sql"]))
+
 real_list = LG.E.list_accounts                                               # a NEW account, added only in the data
 LG.E.list_accounts = lambda: real_list() + [{"account_id": "FROS06", "name": "Frost Logistics"},
                                             {"account_id": "PRIM07", "name": "Prime Retail"},
