@@ -3,7 +3,7 @@ A contract is a Python dict:
   {"fuel_pct": 25, "min_charge": {product: $}, "reductions": {surcharge: %},
    "discounts": {product: [{"from_lb", "to_lb", "z2".."z8", "locked"}, ...]}}
 """
-import copy, json, os
+import copy, json, os, re
 import psycopg
 from psycopg.rows import dict_row
 
@@ -17,6 +17,9 @@ LINES = [("gross", "Gross revenue"), ("incentive", "Effective incentive"), ("net
          ("c_other", "Other cost"), ("c_var", "Total variable cost"), ("c_fixed", "Fixed cost"), ("c_total", "Total cost")]
 
 _con = None
+SQL_LOG = []        # every query's SQL functions / tables, so the app's Workflow screen can show what really ran
+_SQL_FUNCS = re.compile(r"\b(price_packages|pnl|revenue|dilution|cell_stats|stats|derive_shipments)\s*\(")
+_SQL_TABLES = re.compile(r"\bFROM\s+([a-z_]+)", re.I)
 
 
 def con():
@@ -31,6 +34,10 @@ def con():
 
 
 def q(sql, args=None):
+    funcs = _SQL_FUNCS.findall(sql)
+    SQL_LOG.append(", ".join(dict.fromkeys(f + "()" for f in funcs)) if funcs
+                   else "table " + ", ".join(dict.fromkeys(t.lower() for t in _SQL_TABLES.findall(sql))))
+    del SQL_LOG[:-2000]
     try:
         return con().execute(sql, args).fetchall()
     except psycopg.OperationalError:                  # dropped connection: reconnect once

@@ -602,6 +602,17 @@ def section_i():
         at2 = AppTest.from_file(os.path.join(HERE, "app.py"), default_timeout=180).run()
         at2.text_area[0].set_value("Pull the data for Z Test Account"); [b for b in at2.button if b.label == "Send"][0].click().run()
         run("I13", "a new session loads the latest saved version", lambda: (at2.session_state["current"]["min_charge"][FHD] == 11.11, f"v{at2.session_state['meta']['version']}"))
+        at2.sidebar.radio[0].set_value("Workflow").run()
+        at2.text_area[0].set_value("compare three OB/3P options"); [b for b in at2.button if b.label == "Run"][0].click().run()
+        kinds = [e["kind"] for e in at2.session_state["last_trace"]]
+        tool = [e for e in at2.session_state["last_trace"] if e["kind"] == "tool"]
+        dot = at2.get("graphviz_chart")[0].proto.spec if at2.get("graphviz_chart") else ""
+        run("I21", "Workflow screen: a prompt is traced step by step (prompt, LLM, tool with its SQL, check, answer) and drawn",
+            lambda: (not at2.exception and kinds[0] == "prompt" and "llm" in kinds and kinds[-1] == "answer"
+                     and tool and tool[0]["tool"] == "compare_scenarios" and tool[0]["sql"] and "Groq LLM" in dot
+                     and any(m.value.startswith("**") and "Answer" in m.value for m in at2.markdown), str(kinds)))
+        run("I22", "...the Workflow run is the same agent: the chat history and scenarios are updated too",
+            lambda: (at2.session_state["chat"][-1]["role"] == "assistant" and len(at2.session_state["scenarios"]) == 3, ""))
     finally:
         H.Brain = real_brain
 

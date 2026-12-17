@@ -8,6 +8,7 @@ import streamlit as st
 from dotenv import load_dotenv
 import engine as E
 import harness as H
+import workflow_view as W
 from tools import Tools
 
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
@@ -156,8 +157,9 @@ def highlight_changes(new: pd.DataFrame, old: pd.DataFrame):
 
 
 # ---------------- agent ----------------
-def run_agent(msg):
-    """One agent turn. The agent works on the proposal (or on a copy of current if the proposal is blank)."""
+def run_agent(msg, on_event=None):
+    """One agent turn. The agent works on the proposal (or on a copy of current if the proposal is blank).
+    Every step is kept in S.last_trace (the Workflow screen draws it); on_event gets it live while the agent works."""
     key = os.environ.get("GROQ_API_KEY")
     if not key:
         return "GROQ_API_KEY not found (.env or Streamlit secrets).", [], None
@@ -172,14 +174,20 @@ def run_agent(msg):
     try:
         hist = [{"role": m["role"], "content": m["content"]} for m in S.chat[:-1]]
         lines = []
+        def keep(trace):                                     # also kept if the turn fails halfway
+            S.last_trace = list(trace)
+            if on_event:
+                on_event(S.last_trace)
         answer, steps = H.run_turn(msg, hist, tools, H.Brain(key), log=lambda x: (print(x), lines.append(x)),
-                                   session_log=S.session_log)
+                                   session_log=S.session_log, on_event=keep)
         H.save_log(lines + ["", "ANSWER:", answer])
     except (H.DailyLimit, H.RequestTooLarge) as e:              # a failed turn changes nothing
+        S.last_trace = S.get("last_trace", []) + [{"kind": "error", "text": str(e)}]
         return f"⏳ {e}", [], None
     except Exception as e:                                       # a readable message, never raw error text
         print(f"[agent error] {e}")
         short = str(e).split(" - {")[0][:80]
+        S.last_trace = S.get("last_trace", []) + [{"kind": "error", "text": f"The model failed: {short}. Nothing was changed."}]
         return ("⚠️ The AI model couldn't finish this request. Nothing was changed. Please try again, or rephrase it "
                 f"as a simpler question. _(Details: {short})_"), [], None
     return answer, steps, tools
@@ -201,41 +209,51 @@ def chat_panel(where):
     with st.form(f"ask_{where}", clear_on_submit=True):
         msg = st.text_area("Ask the agent", height=80, placeholder="e.g. Pull the data for Bolt Industrial")
         sent = st.form_submit_button("Send", type="primary", disabled=bool(S.get("pending")))
-    if sent and msg.strip():                               # step 1: show the message right away
-        S.chat.append({"role": "user", "content": msg})
-        S.pending = msg
-        st.rerun()
-    if S.get("pending"):                                   # step 2: run the agent
-        msg = S.pending
-        with box.chat_message("assistant"):
-            with st.spinner("Working on it…"):
-                answer, steps, tools = run_agent(msg)
-        S.pending = None
-        if tools is not None:                                # one factual line per turn, from what the tools did
-            try:
-                S.session_log.append(H.session_entry(msg, steps, tools, len(S.session_log) + 1))
-            except Exception:
-                pass
-        if tools is not None:
-            if tools.loaded:                               # the agent opened an account: switch the app to it
-                cur, prop = copy.deepcopy(tools.current), copy.deepcopy(tools.proposed)
-                S.account, S.meta, S.pmeta = tools.account, tools.meta, None
-                S.saved_current, S.current = cur, copy.deepcopy(cur)
-                S.saved_proposed, S.proposed = prop, copy.deepcopy(prop)
-                S.rated, S.change_note, S.ver = False, None, S.ver + 1
-                S.scenarios, S.view_reset = [], True
-            if tools.scenarios:                               # options the agent compared: keep them, newest win
-                new = {sc["name"] for sc in tools.scenarios}
-                S.scenarios = [sc for sc in S.scenarios if sc["name"] not in new] + tools.scenarios
-                S.view_reset = True
-            if S.account and tools.draft is not None:          # the agent's changes go straight into Proposed
-                start = S.current if E.is_blank(S.proposed) else S.proposed
-                if tools.draft != start:
-                    S.proposed, S.rated, S.ver = copy.deepcopy(tools.draft), True, S.ver + 1
-                    S.change_note = f"agent: {msg[:150]}"
-            recalc()
-        S.chat.append({"role": "assistant", "content": answer or "(no answer)", "steps": steps})
-        st.rerun()
+    if sent and msg.strip():
+        submit(msg)
+    if S.get("pending"):
+        process_pending(box.chat_message("assistant"))
+
+
+def submit(msg):
+    """Step 1: show the message right away; the agent runs on the next run of the script."""
+    S.chat.append({"role": "user", "content": msg})
+    S.pending = msg
+    st.rerun()
+
+
+def process_pending(where, on_event=None):
+    """Step 2: run the agent on the waiting message and apply what it did (same for the chat and the Workflow screen)."""
+    msg = S.pending
+    with where:
+        with st.spinner("Working on it…"):
+            answer, steps, tools = run_agent(msg, on_event)
+    S.pending = None
+    if tools is not None:                                # one factual line per turn, from what the tools did
+        try:
+            S.session_log.append(H.session_entry(msg, steps, tools, len(S.session_log) + 1))
+        except Exception:
+            pass
+    if tools is not None:
+        if tools.loaded:                               # the agent opened an account: switch the app to it
+            cur, prop = copy.deepcopy(tools.current), copy.deepcopy(tools.proposed)
+            S.account, S.meta, S.pmeta = tools.account, tools.meta, None
+            S.saved_current, S.current = cur, copy.deepcopy(cur)
+            S.saved_proposed, S.proposed = prop, copy.deepcopy(prop)
+            S.rated, S.change_note, S.ver = False, None, S.ver + 1
+            S.scenarios, S.view_reset = [], True
+        if tools.scenarios:                               # options the agent compared: keep them, newest win
+            new = {sc["name"] for sc in tools.scenarios}
+            S.scenarios = [sc for sc in S.scenarios if sc["name"] not in new] + tools.scenarios
+            S.view_reset = True
+        if S.account and tools.draft is not None:          # the agent's changes go straight into Proposed
+            start = S.current if E.is_blank(S.proposed) else S.proposed
+            if tools.draft != start:
+                S.proposed, S.rated, S.ver = copy.deepcopy(tools.draft), True, S.ver + 1
+                S.change_note = f"agent: {msg[:150]}"
+        recalc()
+    S.chat.append({"role": "assistant", "content": answer or "(no answer)", "steps": steps})
+    st.rerun()
 
 
 # ---------------- sidebar ----------------
@@ -245,7 +263,7 @@ labels = {a["account_id"]: f"{a['account_id']} · {a['name']}" for a in acc}
 st.sidebar.markdown(f"**Account:** {labels[S.account]}" if S.account in labels
                     else "**Account:** none · ask the agent to load one")
 
-PAGES = ["Shipments", "Discounts", "Surcharges", "P&L"]
+PAGES = ["Shipments", "Discounts", "Surcharges", "P&L", "Workflow"]
 if "page" not in S:                                      # first load: take the page from the URL (so refresh keeps it)
     start = st.query_params.get("page", "Shipments")
     S.page = start if start in PAGES else "Shipments"
@@ -279,6 +297,16 @@ if S.session_log:
             st.caption(line)
 st.sidebar.caption("FedEx Ground single-piece, 2026 public list rates and surcharges. "
                    "Accounts, shipments, contracts and costs are made up. Independent demo.")
+
+# ---------------- Workflow: one prompt, drawn step by step (no account needed) ----------------
+if page == "Workflow":
+    W.page(S, submit, process_pending, {
+        "Margins": "Pull the data for Bolt Industrial and show me total revenue, operating margin and the operating margin by product.",
+        "Why break-even?": "Why is Bolt at break-even? Which product, weight breaks and zones lose money, and what drives it?",
+        "Compare options": "Starting from the current contract, compare three options for Bolt OB/3P: lower all discounts by 2 points, "
+                           "lower discounts by 5 points only on 21–150 lb, or reach +3% total revenue using OB/3P discounts. "
+                           "Which gives the most revenue with the smallest price increase for the customer?"})
+    st.stop()
 
 # ---------------- layout: page left, chat right (every screen) ----------------
 main, side = st.columns([2.3, 1])

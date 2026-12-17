@@ -254,6 +254,14 @@ def short(result):
     return ", ".join(bits) or json.dumps(result)[:120]
 
 
+def sql_summary(entries):
+    """['pnl()', 'pnl()', 'table accounts'] -> {'pnl()': 2, 'table accounts': 1}: what the database really ran."""
+    out = {}
+    for e in entries:
+        out[e] = out.get(e, 0) + 1
+    return out
+
+
 def save_log(lines):
     S.LOG_DIR.mkdir(exist_ok=True)
     path = S.LOG_DIR / f"chat_{datetime.now():%Y%m%d_%H%M%S}.txt"
@@ -317,14 +325,17 @@ def tools_node(state, config):
             continue
         # rule 2: each tool costs points; not enough points -> refused
         draft_before = copy.deepcopy(tools.draft)
-        cost = S.TOOL_RULES.get(name, {}).get("cost", 0)
+        cost, sql = S.TOOL_RULES.get(name, {}).get("cost", 0), {}
         if name in S.TOOL_RULES and cost > budget:
             result = {"error": f"not enough budget ({budget} left, {name} costs {cost}). Answer with what you have."}
         else:
             budget -= cost
+            mark = len(E.SQL_LOG)
             result = tools.call(name, args)                     # unknown tools / bad inputs come back as {"error": ...}
+            sql = sql_summary(E.SQL_LOG[mark:])                 # what the database really ran for this tool
         log(f"[tool]  {short(result)} | budget left {budget}")
-        steps.append({"tool": name, "args": args, "result": result, "budget_left": budget, "draft_before": draft_before})
+        steps.append({"tool": name, "args": args, "result": result, "budget_left": budget, "draft_before": draft_before,
+                      "sql": sql})
         out.append(ToolMessage(json.dumps(result)[:S.MAX_RESULT_CHARS], tool_call_id=tc["id"]))
 
     # rule 3: the agent switched account mid-message -> limits and fallbacks refer to the new account
@@ -498,9 +509,21 @@ def mentioned_accounts(text):
     return found
 
 
-def run_turn(user_msg, history, tools, brain, log=print, session_log=None):
+def run_turn(user_msg, history, tools, brain, log=print, session_log=None, on_event=None):
     """One chat message. Same inputs and outputs as the old harness: returns (answer, steps).
-    The agent's changes stay in tools.draft."""
+    The agent's changes stay in tools.draft. Every step is also recorded in tools.trace (and sent to on_event as it
+    happens), so the app's Workflow screen can show the run live: guards, LLM calls, tools, SQL, checks, answer."""
+    trace = tools.trace = []
+
+    def emit(kind, **data):
+        trace.append({"kind": kind, **data})
+        if on_event:
+            try:
+                on_event(trace)
+            except Exception:
+                pass
+
+    emit("prompt", text=user_msg)
     log(f"[harness] new request: {user_msg!r} | budget {S.BUDGET}, max {S.MAX_LLM_CALLS} LLM calls (LangGraph)")
     brain.log = log
     # earlier chat = context only, in ONE note, so the model can't mistake an old request for the current one
@@ -516,10 +539,14 @@ def run_turn(user_msg, history, tools, brain, log=print, session_log=None):
     pre = []
     named = mentioned_accounts(user_msg)
     if len(named) == 1 and named[0] != tools.account:
+        mark = len(E.SQL_LOG)
         r = tools.call("load_account", {"account": named[0]})
-        pre.append({"tool": "load_account", "args": {"account": named[0]}, "result": r, "budget_left": S.BUDGET})
+        sql = sql_summary(E.SQL_LOG[mark:])
+        pre.append({"tool": "load_account", "args": {"account": named[0]}, "result": r, "budget_left": S.BUDGET, "sql": sql})
         tools._turn_account = getattr(tools, "loaded", None)
         log(f"[harness] the message names {named[0]} -> opened it before asking the model")
+        emit("guard", text=f"The message names {named[0]}, so the code opened it before asking the model")
+        emit("tool", tool="load_account", args={"account": named[0]}, result=r, sql=sql, by="code", budget_left=S.BUDGET)
     # Proposed already has changes and the request is relative ("+2 points", "increase … by 1%") without saying
     # what to build on -> the change tools refuse, so the agent must ask "on Current or on Proposed?"
     tools.needs_base = bool(tools.account and not tools.seeded and not pre and tools.draft != tools.current
@@ -528,6 +555,11 @@ def run_turn(user_msg, history, tools, brain, log=print, session_log=None):
     if tools.account and not tools.seeded and tools.draft != tools.current and re.search(r"\b(on|from|to) (the )?current\b", user_msg, re.I):
         tools.reset_draft()                         # "… on Current": start again from Current, as the user said
         log("[harness] the user said 'on Current' -> Proposed restarted from Current")
+        emit("guard", text="The message says to start from Current, so Proposed restarted from Current")
+    if tools.needs_number:
+        emit("guard", text="A change with no number: the change tools will refuse, so the agent must ask how much")
+    if tools.needs_base:
+        emit("guard", text="Proposed already has changes: the agent must ask 'on Current or on Proposed?'")
     request = user_msg
     if tools.account:                     # the app's open account, inside the request so the model can't miss it
         try:
@@ -539,10 +571,44 @@ def run_turn(user_msg, history, tools, brain, log=print, session_log=None):
     start = {"messages": [SystemMessage(S.SYSTEM_PROMPT)] + memory + past + [HumanMessage(request)],
              "budget": S.BUDGET, "llm_calls": 0, "tokens": 0, "steps": [], "force_next": False, "forced": False,
              "fix_asked": False, "turn_start": copy.deepcopy(tools.draft), "best_ok": None, "answer": "", "next": ""}
-    end = GRAPH.invoke(start, config={"configurable": {"tools": tools, "brain": brain, "log": log, "user_msg": user_msg},
-                                      "recursion_limit": 4 * S.MAX_LLM_CALLS + 10})
+    emit("context", text=f"{len(start['messages'])} messages: rules, " + ("session memory, " if memory else "")
+         + ("earlier chat, " if past else "") + "your request" + (f" (open account {tools.account})" if tools.account else ""),
+         tools=len(build_menu()))
+    config = {"configurable": {"tools": tools, "brain": brain, "log": log, "user_msg": user_msg},
+              "recursion_limit": 4 * S.MAX_LLM_CALLS + 10}
+    end, tokens_seen, steps_seen = start, 0, 0
+    for mode, chunk in GRAPH.stream(start, config=config, stream_mode=["updates", "values"]):
+        if mode == "values":
+            end = chunk
+            continue
+        for node, upd in chunk.items():                     # one finished graph node -> one trace entry
+            upd = upd or {}
+            if node == "llm":
+                if upd.get("forced"):
+                    emit("limit", text="A limit was reached (calls, budget or a stuck solver): no more tools")
+                else:
+                    m = upd["messages"][-1]
+                    emit("llm", n=upd["llm_calls"], model=brain.model, tokens=upd["tokens"] - tokens_seen,
+                         tool_calls=[{"tool": c["name"], "args": c["args"]} for c in (m.tool_calls or [])],
+                         text=(m.content or "")[:400])
+                    tokens_seen = upd["tokens"]
+            elif node == "tools":
+                for s in upd.get("steps", [])[steps_seen:]:
+                    emit("tool", tool=s["tool"], args=s["args"], result=s["result"], sql=s.get("sql", {}),
+                         budget_left=s["budget_left"], by="model")
+                steps_seen = len(upd.get("steps", []))
+            elif node == "check_answer":
+                if upd.get("next") == "llm":
+                    emit("check", ok=False, text="The draft breaks the user's limits, so it goes back to the model to fix")
+                else:
+                    emit("check", ok=True, text="Checked: within the user's limits and not empty")
+                tokens_seen = upd.get("tokens", tokens_seen)
+            elif node == "final_answer":
+                emit("check", ok=True, text="Forced answer: written from the tool results, with no tools allowed")
     answer = end["answer"] or "Stopped: step limit reached."
     if brain.model in S.MODEL_CHAIN and brain.model != S.MODEL:   # be open: backup models follow the rules less reliably
         answer += (f"\n\n_Answered by the backup model **{brain.model.split('/')[-1]}** (the main model's free daily "
                    "limit is used up). Double-check the numbers in the P&L._")
+    emit("answer", text=answer, model=brain.model, tokens=end["tokens"], llm_calls=end["llm_calls"],
+         tool_calls=len(pre) + len(end["steps"]))
     return answer, pre + end["steps"]
