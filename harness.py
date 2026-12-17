@@ -480,13 +480,20 @@ def log_message(session_log):
 
 
 def mentioned_accounts(text):
-    """Accounts named in the message: by id (ACME01) or the first word of the name (Acme, Bolt).
-    Names that are also common words (e.g. 'Delta') only count with the next word ('Delta Furniture')."""
-    found, t = [], text.lower()
-    for a in E.list_accounts():
-        words = a["name"].lower().split()
-        keys = [a["account_id"].lower()] + ([words[0]] if words and words[0] not in ("delta",) else []) + [" ".join(words[:2])]
-        if any(re.search(rf"\b{re.escape(k)}\b", t) for k in keys if len(k) > 3):
+    """Accounts named in the message. The list is read from the database every time, so a new account
+    works with no code change. Same rule for every account, no word lists:
+      - the ID ("BOLT02") or the first two words of the name ("Bolt Industrial"): any case
+      - the short name ("Bolt"): only if written with a capital letter, like a name, and only if no
+        other account starts with the same word. So "show the delta vs current" doesn't open Delta Furniture."""
+    accounts = E.list_accounts()
+    first = [a["name"].split()[0] for a in accounts if a["name"].split()]
+    found = []
+    for a in accounts:
+        words = a["name"].split()
+        full_keys = [a["account_id"]] + ([" ".join(words[:2])] if len(words) >= 2 else [])
+        named = any(re.search(rf"\b{re.escape(k)}\b", text, re.I) for k in full_keys if len(k) > 3)
+        short = words[0] if words and len(words[0]) > 3 and first.count(words[0]) == 1 else None
+        if named or (short and re.search(rf"\b{re.escape(short)}(?:'s)?\b", text)):   # case-sensitive on purpose
             found.append(a["account_id"])
     return found
 

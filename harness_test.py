@@ -227,6 +227,23 @@ t7 = T.Tools("ACME01", v1, copy.deepcopy(v1), meta)
 ans, steps = LG.run_turn("show the delta vs current", [], t7, Fake([]), lambda x: None)
 check("...but not for ordinary words ('delta') or the account already open", t7.account == "ACME01" and not steps)
 
+real_list = LG.E.list_accounts                                               # a NEW account, added only in the data
+LG.E.list_accounts = lambda: real_list() + [{"account_id": "FROS06", "name": "Frost Logistics"},
+                                            {"account_id": "PRIM07", "name": "Prime Retail"},
+                                            {"account_id": "PRIM08", "name": "Prime Outdoor"}]
+try:
+    check("a new account in the database is found by name with no code change ('Frost')",
+          LG.mentioned_accounts("Show Frost's margin by product") == ["FROS06"], str(LG.mentioned_accounts("Show Frost's margin by product")))
+    check("...and by ID in any case ('fros06')", LG.mentioned_accounts("open fros06") == ["FROS06"])
+    check("...an ordinary lower-case word is not a name ('the frost season')", LG.mentioned_accounts("the frost season") == [])
+    check("...a short name shared by two accounts ('Prime') needs the full name",
+          LG.mentioned_accounts("Show Prime margins") == [] and LG.mentioned_accounts("Show Prime Outdoor margins") == ["PRIM08"])
+    check("...the existing accounts still work ('Bolt', 'Delta Furniture')",
+          LG.mentioned_accounts("Why is Bolt at break-even?") == ["BOLT02"]
+          and LG.mentioned_accounts("open delta furniture") == ["DELT04"])
+finally:
+    LG.E.list_accounts = real_list
+
 changed = copy.deepcopy(v1); changed["min_charge"][FHD] = 99.0                 # Proposed already has a change
 t8 = T.Tools("ACME01", v1, copy.deepcopy(changed), meta)
 ans, steps = LG.run_turn("Increase OB/3P discounts by 2 points", [], t8,
